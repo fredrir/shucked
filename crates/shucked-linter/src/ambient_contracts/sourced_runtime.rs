@@ -77,7 +77,11 @@ fn normalized_words_invoke_completion_initializer(words: &[&Word], source: &str)
 fn wrapper_can_affect_current_shell(wrapper: &WrapperKind) -> bool {
     matches!(
         wrapper,
-        WrapperKind::Command | WrapperKind::Builtin | WrapperKind::Exec | WrapperKind::Noglob
+        WrapperKind::Command
+            | WrapperKind::Builtin
+            | WrapperKind::Exec
+            | WrapperKind::Noglob
+            | WrapperKind::Nocorrect
     )
 }
 

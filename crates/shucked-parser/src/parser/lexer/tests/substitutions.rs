@@ -484,7 +484,8 @@ fn test_anonymous_function_body_with_nested_replacement_word_keeps_closing_brace
 #[test]
 fn test_parameter_expansion_with_zsh_qualifier_stays_single_word() {
     let source = r#"$dir/${~pats}(N)"#;
-    let mut lexer = Lexer::new(source);
+    let profile = ShellProfile::native(crate::parser::ShellDialect::Zsh);
+    let mut lexer = Lexer::with_profile(source, &profile);
 
     let token = lexer.next_lexed_token().unwrap();
     assert_eq!(token.kind, TokenKind::Word);

@@ -894,59 +894,18 @@ fn report_function_definition(
         | BindingOrigin::Declaration { .. }
         | BindingOrigin::Nameref { .. } => binding.span,
     };
-    let diagnostic_span = trim_trailing_function_separator(definition_span, checker.source());
+    let deletion_span = checker
+        .facts()
+        .command_facts()
+        .command_for_exact_span(definition_span)
+        .map_or(definition_span, |command| {
+            command.statement_deletion_span(checker.source())
+        });
 
     checker.report_diagnostic_dedup(
-        Diagnostic::new(OverwrittenFunction { name, reason }, diagnostic_span)
-            .with_fix(Fix::unsafe_edit(Edit::deletion(definition_span))),
+        Diagnostic::new(OverwrittenFunction { name, reason }, definition_span)
+            .with_fix(Fix::unsafe_edit(Edit::deletion(deletion_span))),
     );
-}
-
-fn trim_trailing_function_separator(span: shucked_ast::Span, source: &str) -> shucked_ast::Span {
-    let original = span.slice(source);
-    let mut trimmed = original;
-    loop {
-        let without_whitespace = trimmed.trim_end_matches(char::is_whitespace);
-        if let Some(without_semicolon) = without_whitespace.strip_suffix(';') {
-            trimmed = without_semicolon;
-            continue;
-        }
-        trimmed = without_whitespace;
-        break;
-    }
-    if trimmed.len() == original.len() {
-        return span;
-    }
-
-    // The removed tail is ASCII whitespace and semicolons, so walk back from
-    // the original end instead of re-walking the whole definition body.
-    let removed = &original[trimmed.len()..];
-    let removed_newlines = removed.bytes().filter(|byte| *byte == b'\n').count();
-    let end_offset = span.start.offset() + trimmed.len();
-    let end = if removed_newlines == 0 {
-        shucked_ast::Position::at(
-            span.end.line(),
-            span.end.column() - removed.len(),
-            end_offset,
-        )
-    } else {
-        let last_line_start = trimmed.rfind('\n').map(|index| index + 1);
-        let tail = &trimmed[last_line_start.unwrap_or(0)..];
-        let tail_chars = if tail.is_ascii() {
-            tail.len()
-        } else {
-            tail.chars().count()
-        };
-        shucked_ast::Position::at(
-            span.end.line() - removed_newlines,
-            match last_line_start {
-                Some(_) => tail_chars + 1,
-                None => span.start.column() + tail_chars,
-            },
-            end_offset,
-        )
-    };
-    shucked_ast::Span::from_positions(span.start, end)
 }
 
 fn should_suppress_overwrite(

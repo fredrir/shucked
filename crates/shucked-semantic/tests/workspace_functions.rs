@@ -152,6 +152,60 @@ fn conditional_sources_keep_both_definitions_and_unknown_sources_keep_candidates
     assert!(sites.last().unwrap().resolution.incomplete);
 }
 
+fn later_lookup_is_incomplete(main: &str, extra: &[(&str, &str)]) -> bool {
+    let root = tempfile::tempdir().unwrap();
+    let mut sources = vec![("main.zsh", main)];
+    sources.extend_from_slice(extra);
+    let index = workspace(root.path(), &sources);
+    calls(&index, "main.zsh")
+        .into_iter()
+        .max_by_key(|call| call.span.start.offset())
+        .unwrap()
+        .resolution
+        .incomplete
+}
+
+#[test]
+fn quoted_dynamic_names_without_operands_or_visible_functions_cannot_define_functions() {
+    for main in [
+        "\"$COMMAND\"\nmissing_tool\n",
+        "\"$COMMAND\"; missing_tool\n",
+        "'static name'\nmissing_tool\n",
+    ] {
+        assert!(!later_lookup_is_incomplete(main, &[]), "{main}");
+    }
+}
+
+#[test]
+fn dynamic_names_that_may_split_take_operands_or_reach_functions_stay_unknown() {
+    let library = [("lib.zsh", "helper() { :; }\n")];
+    for (main, extra) in [
+        ("\"$COMMAND\" ROOT/lib.zsh\nmissing_tool\n", &[][..]),
+        (
+            "LOADER=source\n\"$LOADER\" ROOT/lib.zsh\nmissing_tool\n",
+            &[],
+        ),
+        ("RUN=eval\n\"$RUN\" 'helper() { :; }'\nmissing_tool\n", &[]),
+        ("$COMMAND\nmissing_tool\n", &[]),
+        ("\"$@\"\nmissing_tool\n", &[]),
+        ("\"${commands[@]}\"\nmissing_tool\n", &[]),
+        ("\"${commands[*]}\"\nmissing_tool\n", &[]),
+        ("\"${=COMMAND}\"\nmissing_tool\n", &[]),
+        ("\"${(@)COMMAND}\"\nmissing_tool\n", &[]),
+        ("\"${(f)COMMAND}\"\nmissing_tool\n", &[]),
+        ("\"$(pick)\"\nmissing_tool\n", &[]),
+        ("$(pick)\nmissing_tool\n", &[]),
+        ("helper() { :; }\n\"$COMMAND\"\nmissing_tool\n", &[]),
+        (
+            "source ROOT/lib.zsh\n\"$COMMAND\"\nmissing_tool\n",
+            &library[..],
+        ),
+        ("autoload -Uz helper\n\"$COMMAND\"\nmissing_tool\n", &[]),
+    ] {
+        assert!(later_lookup_is_incomplete(main, extra), "{main}");
+    }
+}
+
 #[test]
 fn called_loader_functions_export_effects_but_uncalled_functions_do_not() {
     let root = tempfile::tempdir().unwrap();

@@ -12,6 +12,7 @@ use shucked_ast::{
 
 use super::{
     Keyword, LexedToken, Lexer, ShellDialect, ShellProfile, SyntaxFacts, ZshOptionTimeline,
+    lexer::HeredocRead,
 };
 
 #[cfg(feature = "benchmarking")]
@@ -133,7 +134,7 @@ pub struct Parser<'a> {
     /// Comments collected during parsing.
     pub(super) comments: Vec<Comment>,
     /// Known aliases declared earlier in the current parse stream.
-    pub(super) aliases: HashMap<String, AliasDefinition>,
+    pub(super) aliases: Arc<HashMap<String, AliasDefinition>>,
     /// Whether alias expansion is currently enabled.
     pub(super) expand_aliases: bool,
     pub(super) preserve_alias_words: bool,
@@ -145,12 +146,16 @@ pub struct Parser<'a> {
     /// Active brace-body parsing contexts, used to distinguish compact zsh
     /// closers from literal `}` arguments.
     pub(super) brace_body_stack: Vec<BraceBodyContext>,
+    /// Errors found where no `Result` can carry them, such as inside `$(...)` bodies.
+    pub(super) deferred_diagnostics: std::cell::RefCell<Vec<crate::parser::ParseDiagnostic>>,
     pub(super) syntax_facts: SyntaxFacts,
     pub(super) shell_profile: ShellProfile,
     pub(super) zsh_timeline: Option<Arc<ZshOptionTimeline>>,
     pub(super) dialect: ShellDialect,
     /// Reusable scratch buffer for cross-part brace syntax scans.
     pub(super) brace_scan_chars: std::cell::RefCell<Vec<(char, Position)>>,
+    /// Set while decoding zsh double-quoted text, where `'` inside `${...}` is literal.
+    pub(super) brace_operand_single_quotes_literal: bool,
     #[cfg(feature = "benchmarking")]
     pub(super) benchmark_counters: Option<ParserBenchmarkCounters>,
 }
@@ -175,6 +180,7 @@ pub(super) struct ParserCheckpoint<'a> {
     pub(super) expand_next_word: bool,
     pub(super) brace_group_depth: usize,
     pub(super) brace_body_stack_len: usize,
+    pub(super) deferred_diagnostics_len: usize,
     pub(super) syntax_facts_zsh_brace_if_spans_len: usize,
     pub(super) syntax_facts_zsh_always_spans_len: usize,
     pub(super) syntax_facts_zsh_case_group_parts_len: usize,
@@ -185,13 +191,28 @@ pub(super) struct ParserCheckpoint<'a> {
 #[derive(Debug, Clone)]
 pub(super) struct AliasDefinition {
     pub(super) tokens: Arc<[LexedToken<'static>]>,
+    /// One entry per heredoc in the alias, set when its body starts in the alias text.
+    pub(super) heredocs: Arc<[Option<AliasHeredoc>]>,
     pub(super) expands_next_word: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum AliasHeredoc {
+    /// The alias text holds the body and a closer line that ends with a newline.
+    Closed(HeredocRead),
+    /// The body reaches the end of the alias text, whose unfinished last line joins the use-site line.
+    Open {
+        complete_lines: String,
+        last_line: String,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct AliasReplay {
     pub(super) tokens: Arc<[LexedToken<'static>]>,
     pub(super) next_index: usize,
+    pub(super) heredocs: Arc<[Option<AliasHeredoc>]>,
+    pub(super) next_heredoc: usize,
     pub(super) base: Position,
 }
 
@@ -200,8 +221,23 @@ impl AliasReplay {
         Self {
             tokens: Arc::clone(&alias.tokens),
             next_index: 0,
+            heredocs: Arc::clone(&alias.heredocs),
+            next_heredoc: 0,
             base,
         }
+    }
+
+    /// The next heredoc body started by the alias text, with closed bodies rebased like the alias tokens.
+    pub(super) fn take_heredoc(&mut self) -> Option<AliasHeredoc> {
+        let heredoc = self.heredocs.get(self.next_heredoc)?.clone();
+        self.next_heredoc += 1;
+        heredoc.map(|heredoc| match heredoc {
+            AliasHeredoc::Closed(read) => AliasHeredoc::Closed(HeredocRead {
+                content_span: read.content_span.rebased(self.base),
+                ..read
+            }),
+            open @ AliasHeredoc::Open { .. } => open,
+        })
     }
 
     pub(super) fn next_token<'b>(&mut self) -> Option<LexedToken<'b>> {

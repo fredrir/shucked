@@ -61,3 +61,33 @@ fn test_parse_command_list_preserves_operator_spans() {
     assert_eq!(inner.op, BinaryOp::And);
     assert_eq!(inner.op_span.slice(input), "&&");
 }
+
+#[test]
+fn test_command_after_complete_command_needs_a_separator() {
+    for input in [
+        "(echo a) echo b\n",
+        "{ echo a; } echo b\n",
+        "[[ -n x ]] echo b\n",
+        "(( 1 )) echo b\n",
+        "if true; then echo a; fi echo b\n",
+        "f() { echo a; } echo b\n",
+        "case x in x) echo a;; esac echo b\n",
+        "{ (echo a) echo b; }\n",
+    ] {
+        for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+            assert!(
+                Parser::with_dialect(input, dialect).parse().is_err(),
+                "{input:?} {dialect:?}"
+            );
+        }
+    }
+
+    for input in [
+        "(echo a); echo b\n",
+        "{ echo a; } & echo b\n",
+        "(echo a)\necho b\n",
+        "func-name=ext ( ) { echo ok; }\n",
+    ] {
+        Parser::new(input).parse().unwrap();
+    }
+}

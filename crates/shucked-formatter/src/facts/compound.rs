@@ -55,10 +55,7 @@ fn compound_close_key(command: &CompoundCommand) -> Option<FactSpan> {
             }
             shucked_ast::RepeatSyntax::Direct => return None,
         },
-        CompoundCommand::Foreach(command) => match command.syntax {
-            shucked_ast::ForeachSyntax::InDoDone { .. }
-            | shucked_ast::ForeachSyntax::ParenBrace { .. } => command.span,
-        },
+        CompoundCommand::Foreach(command) => command.span,
         CompoundCommand::ArithmeticFor(command) => command.span,
         CompoundCommand::While(command) => command.span,
         CompoundCommand::Until(command) => command.span,

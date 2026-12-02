@@ -153,7 +153,7 @@ fn test_function_keyword_without_parens_preserves_surface_form() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -181,7 +181,7 @@ fn test_posix_function_keyword_without_parens_preserves_surface_form() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -234,7 +234,7 @@ fn test_function_keyword_allows_subshell_body() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::Subshell(body) = compound else {
+    let AstCompoundCommand::Subshell(SubshellCommand { body, .. }) = compound else {
         panic!("expected subshell function body");
     };
     assert!(function.uses_function_keyword());
@@ -398,7 +398,11 @@ fn test_process_substitution_like_text_inside_double_quotes_stays_literal() {
 #[test]
 fn test_escaped_process_substitution_like_text_stays_literal() {
     let input = "echo \\<(printf hi) \\>(printf bye)\n";
-    let script = Parser::new(input).parse().unwrap().file;
+    assert!(Parser::new(input).parse().is_err());
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
 
     let AstCommand::Simple(command) = &script.body[0].command else {
         panic!("expected simple command");

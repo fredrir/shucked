@@ -31,45 +31,13 @@ impl<'a> Parser<'a> {
             let left_paren_span = self.current_span;
             self.advance();
 
-            let mut words = SmallVec::<[Word; 2]>::new();
-            while !self.at(TokenKind::RightParen) {
-                if self.at(TokenKind::Newline) {
-                    self.skip_newlines()?;
-                    continue;
+            let words = match self.parse_zsh_loop_paren_words("expected ')' after for word list") {
+                Ok(words) => words,
+                Err(error) => {
+                    self.pop_depth();
+                    return Err(error);
                 }
-                match self.current_token_kind {
-                    Some(kind)
-                        if kind.is_word_like()
-                            || (self.dialect == ShellDialect::Zsh
-                                && matches!(kind, TokenKind::LeftParen)) =>
-                    {
-                        if self.dialect == ShellDialect::Zsh
-                            && self
-                                .current_token
-                                .as_ref()
-                                .is_some_and(|token| !token.flags.is_synthetic())
-                        {
-                            let start = self.current_span.start;
-                            if let Some((text, end)) = self.scan_source_word(start) {
-                                let span = Span::from_positions(start, end);
-                                let word = self.parse_word_with_context(&text, span, start, true);
-                                self.advance_past_word(&word);
-                                words.push(word);
-                                continue;
-                            }
-                        }
-
-                        let word = self
-                            .take_current_word_and_advance()
-                            .ok_or_else(|| self.error("expected for word"))?;
-                        words.push(word);
-                    }
-                    Some(_) | None => {
-                        self.pop_depth();
-                        return Err(self.error("expected ')' after for word list"));
-                    }
-                }
-            }
+            };
 
             let right_paren_span = self.current_span;
             self.advance();
@@ -150,7 +118,7 @@ impl<'a> Parser<'a> {
             ForHeaderSurface::In { in_span }
                 if allow_zsh_targets && !self.is_keyword(Keyword::Do) =>
             {
-                let stmt = self.parse_single_stmt_command()?;
+                let stmt = self.parse_sublist()?;
                 let span = stmt.span;
                 (
                     Self::stmt_seq_with_span(span, vec![stmt]),
@@ -200,7 +168,7 @@ impl<'a> Parser<'a> {
                 left_paren_span,
                 right_paren_span,
             } if allow_zsh_targets && !self.is_keyword(Keyword::Do) => {
-                let stmt = self.parse_single_stmt_command()?;
+                let stmt = self.parse_sublist()?;
                 let span = stmt.span;
                 (
                     Self::stmt_seq_with_span(span, vec![stmt]),
@@ -263,6 +231,49 @@ impl<'a> Parser<'a> {
             syntax,
             span: start_span.merge(end_span),
         })))
+    }
+
+    pub(super) fn parse_zsh_loop_paren_words(
+        &mut self,
+        unclosed_error: &str,
+    ) -> Result<SmallVec<[Word; 2]>> {
+        let mut words = SmallVec::<[Word; 2]>::new();
+        while !self.at(TokenKind::RightParen) {
+            if self.at(TokenKind::Newline) {
+                self.skip_newlines()?;
+                continue;
+            }
+            match self.current_token_kind {
+                Some(kind)
+                    if kind.is_word_like()
+                        || (self.dialect == ShellDialect::Zsh
+                            && matches!(kind, TokenKind::LeftParen)) =>
+                {
+                    if self.dialect == ShellDialect::Zsh
+                        && self
+                            .current_token
+                            .as_ref()
+                            .is_some_and(|token| !token.flags.is_synthetic())
+                    {
+                        let start = self.current_span.start;
+                        if let Some((text, end)) = self.scan_source_word(start) {
+                            let span = Span::from_positions(start, end);
+                            let word = self.parse_word_with_context(&text, span, start, true);
+                            self.advance_past_word(&word);
+                            words.push(word);
+                            continue;
+                        }
+                    }
+
+                    let word = self
+                        .take_current_word_and_advance()
+                        .ok_or_else(|| self.error("expected loop word"))?;
+                    words.push(word);
+                }
+                Some(_) | None => return Err(self.error(unclosed_error)),
+            }
+        }
+        Ok(words)
     }
 
     pub(super) fn parse_for_targets(
@@ -388,7 +399,7 @@ impl<'a> Parser<'a> {
                 let body_start = self.current_span.start;
                 let body = self.parse_compound_list(Keyword::Done)?;
                 let body_span = Span::from_positions(body_start, self.current_span.start);
-                if body.is_empty() {
+                if body.is_empty() && !self.dialect.features().zsh_empty_bodies {
                     self.pop_depth();
                     return Err(self.error("syntax error: empty repeat loop body"));
                 }
@@ -433,7 +444,7 @@ impl<'a> Parser<'a> {
                 let body_start = self.current_span.start;
                 let body = self.parse_compound_list(Keyword::Done)?;
                 let body_span = Span::from_positions(body_start, self.current_span.start);
-                if body.is_empty() {
+                if body.is_empty() && !self.dialect.features().zsh_empty_bodies {
                     self.pop_depth();
                     return Err(self.error("syntax error: empty repeat loop body"));
                 }
@@ -462,7 +473,7 @@ impl<'a> Parser<'a> {
                 let body_start = self.current_span.start;
                 let body = self.parse_compound_list(Keyword::Done)?;
                 let body_span = Span::from_positions(body_start, self.current_span.start);
-                if body.is_empty() {
+                if body.is_empty() && !self.dialect.features().zsh_empty_bodies {
                     self.pop_depth();
                     return Err(self.error("syntax error: empty repeat loop body"));
                 }
@@ -479,7 +490,7 @@ impl<'a> Parser<'a> {
                 )
             }
             _ => {
-                let stmt = self.parse_single_stmt_command()?;
+                let stmt = self.parse_sublist()?;
                 let span = stmt.span;
                 (
                     RepeatSyntax::Direct,
@@ -505,60 +516,43 @@ impl<'a> Parser<'a> {
         self.push_depth()?;
         self.advance(); // consume 'foreach'
 
-        let (variable, variable_span) = match self.current_name_token() {
-            Some(pair) => pair,
-            _ => {
+        let mut targets = Vec::new();
+        while !self.at(TokenKind::LeftParen) && !self.is_keyword(Keyword::In) {
+            let Some(target) = self
+                .current_for_target(true)
+                .filter(|target| target.name.is_some())
+            else {
                 self.pop_depth();
                 return Err(self.error("expected variable name in foreach"));
-            }
-        };
-        self.advance();
+            };
+            let word = target.word.clone();
+            self.advance_past_word(&word);
+            targets.push(target);
+        }
+        if targets.is_empty() {
+            self.pop_depth();
+            return Err(self.error("expected variable name in foreach"));
+        }
 
-        let (words, body, syntax, end_span) = if self.at(TokenKind::LeftParen) {
+        let (words, header) = if self.at(TokenKind::LeftParen) {
             let left_paren_span = self.current_span;
             self.advance();
-
-            let mut words = SmallVec::<[Word; 2]>::new();
-            while !self.at(TokenKind::RightParen) {
-                match self.current_token_kind {
-                    Some(kind) if kind.is_word_like() => {
-                        let word = self
-                            .take_current_word_and_advance()
-                            .ok_or_else(|| self.error("expected foreach word"))?;
-                        words.push(word);
-                    }
-                    Some(_) | None => {
+            let words =
+                match self.parse_zsh_loop_paren_words("expected ')' after foreach word list") {
+                    Ok(words) => words,
+                    Err(error) => {
                         self.pop_depth();
-                        return Err(self.error("expected ')' after foreach word list"));
+                        return Err(error);
                     }
-                }
-            }
-            if words.is_empty() {
-                self.pop_depth();
-                return Err(self.error("expected word list in foreach"));
-            }
-
+                };
             let right_paren_span = self.current_span;
             self.advance();
-            if !self.at(TokenKind::LeftBrace) {
-                self.pop_depth();
-                return Err(self.error("expected '{' after foreach word list"));
-            }
-
-            let (body, left_brace_span, right_brace_span) = self.parse_brace_enclosed_stmt_seq(
-                "syntax error: empty foreach loop body",
-                BraceBodyContext::Ordinary,
-            )?;
             (
                 words,
-                body,
-                ForeachSyntax::ParenBrace {
+                ForHeaderSurface::Paren {
                     left_paren_span,
                     right_paren_span,
-                    left_brace_span,
-                    right_brace_span,
                 },
-                right_brace_span,
             )
         } else if self.is_keyword(Keyword::In) {
             let in_span = self.current_span;
@@ -574,14 +568,7 @@ impl<'a> Parser<'a> {
                             .ok_or_else(|| self.error("expected foreach word"))?;
                         words.push(word);
                     }
-                    Some(TokenKind::Semicolon) => {
-                        self.advance();
-                        break true;
-                    }
-                    Some(TokenKind::Newline) => {
-                        self.skip_newlines()?;
-                        break true;
-                    }
+                    Some(TokenKind::Semicolon | TokenKind::Newline) => break true,
                     _ => break false,
                 }
             };
@@ -591,12 +578,41 @@ impl<'a> Parser<'a> {
             }
             if !saw_separator {
                 self.pop_depth();
-                return Err(self.error("expected ';' or newline before 'do' in foreach"));
+                return Err(self.error("expected ';' or newline after foreach word list"));
             }
-            if !self.is_keyword(Keyword::Do) {
+            (
+                words,
+                ForHeaderSurface::In {
+                    in_span: Some(in_span),
+                },
+            )
+        } else {
+            self.pop_depth();
+            return Err(self.error("expected '(' or 'in' after foreach variable"));
+        };
+        self.skip_command_separators()?;
+
+        let (body, body_surface, end_span) = match self.parse_foreach_body() {
+            Ok(body) => body,
+            Err(error) => {
                 self.pop_depth();
-                return Err(self.error("expected 'do' in foreach"));
+                return Err(error);
             }
+        };
+        let syntax = Self::foreach_syntax(header, body_surface);
+
+        self.pop_depth();
+        Ok(CompoundCommand::Foreach(Box::new(ForeachCommand {
+            targets,
+            words: words.into_vec(),
+            body,
+            syntax,
+            span: start_span.merge(end_span),
+        })))
+    }
+
+    fn parse_foreach_body(&mut self) -> Result<(StmtSeq, ForeachBodySurface, Span)> {
+        if self.is_keyword(Keyword::Do) {
             let do_span = self.current_span;
             self.advance();
             self.skip_newlines()?;
@@ -604,40 +620,117 @@ impl<'a> Parser<'a> {
             let body_start = self.current_span.start;
             let body = self.parse_compound_list(Keyword::Done)?;
             let body_span = Span::from_positions(body_start, self.current_span.start);
-            if body.is_empty() {
-                self.pop_depth();
+            if body.is_empty() && !self.dialect.features().zsh_empty_bodies {
                 return Err(self.error("syntax error: empty foreach loop body"));
             }
             if !self.is_keyword(Keyword::Done) {
-                self.pop_depth();
                 return Err(self.error("expected 'done'"));
             }
             let done_span = self.current_span;
             self.advance();
-            (
-                words,
+            return Ok((
                 Self::stmt_seq_with_span(body_span, body),
-                ForeachSyntax::InDoDone {
-                    in_span,
-                    do_span,
-                    done_span,
-                },
+                ForeachBodySurface::DoDone { do_span, done_span },
                 done_span,
-            )
-        } else {
-            self.pop_depth();
-            return Err(self.error("expected '(' or 'in' after foreach variable"));
-        };
+            ));
+        }
 
-        self.pop_depth();
-        Ok(CompoundCommand::Foreach(Box::new(ForeachCommand {
-            variable,
-            variable_span,
-            words: words.into_vec(),
-            body,
-            syntax,
-            span: start_span.merge(end_span),
-        })))
+        if self.at(TokenKind::LeftBrace) {
+            let (body, left_brace_span, right_brace_span) = self.parse_brace_enclosed_stmt_seq(
+                "syntax error: empty foreach loop body",
+                BraceBodyContext::Ordinary,
+            )?;
+            return Ok((
+                body,
+                ForeachBodySurface::Brace {
+                    left_brace_span,
+                    right_brace_span,
+                },
+                right_brace_span,
+            ));
+        }
+
+        let body_start = self.current_span.start;
+        let body = self.parse_compound_list(Keyword::End)?;
+        let body_span = Span::from_positions(body_start, self.current_span.start);
+        if !self.is_keyword(Keyword::End) {
+            return Err(self.error("expected 'end' to close foreach"));
+        }
+        let end_span = self.current_span;
+        self.advance();
+        Ok((
+            Self::stmt_seq_with_span(body_span, body),
+            ForeachBodySurface::End { end_span },
+            end_span,
+        ))
+    }
+
+    fn foreach_syntax(header: ForHeaderSurface, body: ForeachBodySurface) -> ForeachSyntax {
+        match (header, body) {
+            (
+                ForHeaderSurface::Paren {
+                    left_paren_span,
+                    right_paren_span,
+                },
+                ForeachBodySurface::DoDone { do_span, done_span },
+            ) => ForeachSyntax::ParenDoDone {
+                left_paren_span,
+                right_paren_span,
+                do_span,
+                done_span,
+            },
+            (
+                ForHeaderSurface::Paren {
+                    left_paren_span,
+                    right_paren_span,
+                },
+                ForeachBodySurface::Brace {
+                    left_brace_span,
+                    right_brace_span,
+                },
+            ) => ForeachSyntax::ParenBrace {
+                left_paren_span,
+                right_paren_span,
+                left_brace_span,
+                right_brace_span,
+            },
+            (
+                ForHeaderSurface::Paren {
+                    left_paren_span,
+                    right_paren_span,
+                },
+                ForeachBodySurface::End { end_span },
+            ) => ForeachSyntax::ParenEnd {
+                left_paren_span,
+                right_paren_span,
+                end_span,
+            },
+            (
+                ForHeaderSurface::In { in_span },
+                ForeachBodySurface::DoDone { do_span, done_span },
+            ) => ForeachSyntax::InDoDone {
+                in_span: in_span.unwrap_or_default(),
+                do_span,
+                done_span,
+            },
+            (
+                ForHeaderSurface::In { in_span },
+                ForeachBodySurface::Brace {
+                    left_brace_span,
+                    right_brace_span,
+                },
+            ) => ForeachSyntax::InBrace {
+                in_span: in_span.unwrap_or_default(),
+                left_brace_span,
+                right_brace_span,
+            },
+            (ForHeaderSurface::In { in_span }, ForeachBodySurface::End { end_span }) => {
+                ForeachSyntax::InEnd {
+                    in_span: in_span.unwrap_or_default(),
+                    end_span,
+                }
+            }
+        }
     }
 
     /// Parse select loop: select var in list; do body; done
@@ -658,56 +751,50 @@ impl<'a> Parser<'a> {
         };
         self.advance();
 
-        // Expect 'in' keyword
-        if !self.is_keyword(Keyword::In) {
-            self.pop_depth();
-            return Err(Error::parse("expected 'in' in select".to_string()));
-        }
-        self.advance(); // consume 'in'
-
-        // Parse word list until do/newline/;
         let mut words = SmallVec::<[Word; 2]>::new();
-        loop {
-            match self.current_token_kind {
-                _ if self.current_keyword() == Some(Keyword::Do) => break,
-                Some(kind) if kind.is_word_like() => {
-                    if let Some(word) = self.take_current_word_and_advance() {
-                        words.push(word);
+        if self.is_keyword(Keyword::In) {
+            self.advance(); // consume 'in'
+            loop {
+                match self.current_token_kind {
+                    _ if self.current_keyword() == Some(Keyword::Do) => break,
+                    Some(kind) if kind.is_word_like() => {
+                        if let Some(word) = self.take_current_word_and_advance() {
+                            words.push(word);
+                        }
                     }
+                    Some(TokenKind::Newline | TokenKind::Semicolon) => {
+                        self.advance();
+                        break;
+                    }
+                    _ => break,
                 }
-                Some(TokenKind::Newline | TokenKind::Semicolon) => {
-                    self.advance();
-                    break;
-                }
-                _ => break,
             }
+        } else if self.dialect == ShellDialect::Zsh && self.at(TokenKind::LeftParen) {
+            self.advance();
+            let paren_words =
+                match self.parse_zsh_loop_paren_words("expected ')' after select word list") {
+                    Ok(words) => words,
+                    Err(error) => {
+                        self.pop_depth();
+                        return Err(error);
+                    }
+                };
+            self.advance(); // consume ')'
+            words = paren_words;
+        } else if self.at(TokenKind::Semicolon) {
+            // Without `in`, select offers the positional parameters.
+            self.advance();
         }
 
         self.skip_newlines()?;
 
-        // Expect 'do'
-        self.expect_keyword(Keyword::Do)?;
-        self.skip_newlines()?;
-
-        // Parse body
-        let body_start = self.current_span.start;
-        let body = self.parse_compound_list(Keyword::Done)?;
-        let body_span = Span::from_positions(body_start, self.current_span.start);
-
-        // Bash requires at least one command in loop body
-        if body.is_empty() {
-            self.pop_depth();
-            return Err(self.error("syntax error: empty select loop body"));
-        }
-        let body = Self::stmt_seq_with_span(body_span, body);
-
-        // Expect 'done'
-        if !self.is_keyword(Keyword::Done) {
-            self.pop_depth();
-            return Err(self.error("expected 'done'"));
-        }
-        let done_span = self.current_span;
-        self.advance();
+        let (body, done_span, end_span) = match self.parse_select_body() {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.pop_depth();
+                return Err(error);
+            }
+        };
 
         self.pop_depth();
         Ok(CompoundCommand::Select(Box::new(SelectCommand {
@@ -716,8 +803,59 @@ impl<'a> Parser<'a> {
             words: words.into_vec(),
             body,
             done_span,
-            span: start_span.merge(self.current_span),
+            span: start_span.merge(end_span),
         })))
+    }
+
+    /// `do list done`, or in zsh `{ list }` or a short sublist.
+    fn parse_select_body(&mut self) -> Result<(StmtSeq, Option<Span>, Span)> {
+        if self.dialect == ShellDialect::Zsh && !self.is_keyword(Keyword::Do) {
+            self.split_zsh_command_position_left_brace();
+            if self.at(TokenKind::LeftBrace) {
+                let (body, left_brace_span, right_brace_span) = self
+                    .parse_brace_enclosed_stmt_seq(
+                        "syntax error: empty select loop body",
+                        BraceBodyContext::Ordinary,
+                    )?;
+                let span = left_brace_span.merge(right_brace_span);
+                let group = CompoundCommand::BraceGroup(BraceGroupCommand { body, span });
+                return Ok((
+                    Self::stmt_seq_with_span(
+                        span,
+                        vec![Self::lower_non_sequence_command_to_stmt(Command::Compound(
+                            Box::new(group),
+                            SmallVec::<[Redirect; 1]>::new(),
+                        ))],
+                    ),
+                    None,
+                    span,
+                ));
+            }
+            if self.zsh_short_loops_enabled() && self.current_token_starts_command() {
+                let stmt = self.parse_sublist()?;
+                let span = stmt.span;
+                return Ok((Self::stmt_seq_with_span(span, vec![stmt]), None, span));
+            }
+        }
+
+        self.expect_keyword(Keyword::Do)?;
+        self.skip_newlines()?;
+        let body_start = self.current_span.start;
+        let body = self.parse_compound_list(Keyword::Done)?;
+        let body_span = Span::from_positions(body_start, self.current_span.start);
+        if body.is_empty() && !self.dialect.features().zsh_empty_bodies {
+            return Err(self.error("syntax error: empty select loop body"));
+        }
+        if !self.is_keyword(Keyword::Done) {
+            return Err(self.error("expected 'done'"));
+        }
+        let done_span = self.current_span;
+        self.advance();
+        Ok((
+            Self::stmt_seq_with_span(body_span, body),
+            Some(done_span),
+            done_span,
+        ))
     }
 
     /// Parse C-style arithmetic for loop inner: for ((init; cond; step)); do body; done
@@ -844,8 +982,16 @@ impl<'a> Parser<'a> {
                     ))],
                 ),
                 None,
-                self.current_span,
+                span,
             )
+        } else if self.dialect == ShellDialect::Zsh
+            && self.zsh_short_loops_enabled()
+            && !self.is_keyword(Keyword::Do)
+            && self.current_token_starts_command()
+        {
+            let stmt = self.parse_sublist()?;
+            let span = stmt.span;
+            (Self::stmt_seq_with_span(span, vec![stmt]), None, span)
         } else {
             // Expect 'do'
             self.expect_keyword(Keyword::Do)?;
@@ -857,7 +1003,7 @@ impl<'a> Parser<'a> {
             let body_span = Span::from_positions(body_start, self.current_span.start);
 
             // Bash requires at least one command in loop body
-            if body.is_empty() {
+            if body.is_empty() && !self.dialect.features().zsh_empty_bodies {
                 return Err(self.error("syntax error: empty for loop body"));
             }
 
@@ -906,11 +1052,18 @@ impl<'a> Parser<'a> {
         let condition = self.parse_loop_condition_until_body_start(allow_brace_body)?;
         let condition_span = Span::from_positions(condition_start, self.current_span.start);
         let condition = Self::stmt_seq_with_span(condition_span, condition);
+        if allow_brace_body {
+            self.split_zsh_command_position_left_brace();
+        }
 
         let (body, done_span, end_span) = if allow_brace_body && self.at(TokenKind::LeftBrace) {
-            let (body, close_span) =
-                self.parse_brace_group_with_close_span(BraceBodyContext::Ordinary)?;
-            let span = Self::compound_span(&body);
+            // A loop's brace body is not a group, so zsh does not let `always` follow it.
+            let (body, left_brace_span, close_span) = self.parse_brace_enclosed_stmt_seq(
+                "syntax error: empty brace group",
+                BraceBodyContext::Ordinary,
+            )?;
+            let span = left_brace_span.merge(close_span);
+            let body = CompoundCommand::BraceGroup(BraceGroupCommand { body, span });
             (
                 Self::stmt_seq_with_span(
                     span,
@@ -922,24 +1075,9 @@ impl<'a> Parser<'a> {
                 None,
                 close_span,
             )
-        } else if let Some((body, left_brace_span, right_brace_span)) = allow_brace_body
-            .then(|| self.try_parse_compact_zsh_brace_body(BraceBodyContext::Ordinary))
-            .transpose()?
-            .flatten()
-        {
-            let brace_group = CompoundCommand::BraceGroup(body);
-            let span = left_brace_span.merge(right_brace_span);
-            (
-                Self::stmt_seq_with_span(
-                    span,
-                    vec![Self::lower_non_sequence_command_to_stmt(Command::Compound(
-                        Box::new(brace_group),
-                        SmallVec::<[Redirect; 1]>::new(),
-                    ))],
-                ),
-                None,
-                right_brace_span,
-            )
+        } else if let Some(body) = self.parse_zsh_short_loop_body(&condition)? {
+            let end = body.last().map_or(condition.span, |stmt| stmt.span);
+            (body, None, end)
         } else {
             self.expect_keyword(Keyword::Do)?;
             self.skip_newlines()?;
@@ -960,7 +1098,7 @@ impl<'a> Parser<'a> {
             }
             let done_span = self.current_span;
             self.advance();
-            (body, Some(done_span), self.current_span)
+            (body, Some(done_span), done_span)
         };
 
         self.pop_depth();
@@ -985,11 +1123,18 @@ impl<'a> Parser<'a> {
         let condition = self.parse_loop_condition_until_body_start(allow_brace_body)?;
         let condition_span = Span::from_positions(condition_start, self.current_span.start);
         let condition = Self::stmt_seq_with_span(condition_span, condition);
+        if allow_brace_body {
+            self.split_zsh_command_position_left_brace();
+        }
 
         let (body, done_span, end_span) = if allow_brace_body && self.at(TokenKind::LeftBrace) {
-            let (body, close_span) =
-                self.parse_brace_group_with_close_span(BraceBodyContext::Ordinary)?;
-            let span = Self::compound_span(&body);
+            // A loop's brace body is not a group, so zsh does not let `always` follow it.
+            let (body, left_brace_span, close_span) = self.parse_brace_enclosed_stmt_seq(
+                "syntax error: empty brace group",
+                BraceBodyContext::Ordinary,
+            )?;
+            let span = left_brace_span.merge(close_span);
+            let body = CompoundCommand::BraceGroup(BraceGroupCommand { body, span });
             (
                 Self::stmt_seq_with_span(
                     span,
@@ -1001,24 +1146,9 @@ impl<'a> Parser<'a> {
                 None,
                 close_span,
             )
-        } else if let Some((body, left_brace_span, right_brace_span)) = allow_brace_body
-            .then(|| self.try_parse_compact_zsh_brace_body(BraceBodyContext::Ordinary))
-            .transpose()?
-            .flatten()
-        {
-            let brace_group = CompoundCommand::BraceGroup(body);
-            let span = left_brace_span.merge(right_brace_span);
-            (
-                Self::stmt_seq_with_span(
-                    span,
-                    vec![Self::lower_non_sequence_command_to_stmt(Command::Compound(
-                        Box::new(brace_group),
-                        SmallVec::<[Redirect; 1]>::new(),
-                    ))],
-                ),
-                None,
-                right_brace_span,
-            )
+        } else if let Some(body) = self.parse_zsh_short_loop_body(&condition)? {
+            let end = body.last().map_or(condition.span, |stmt| stmt.span);
+            (body, None, end)
         } else {
             self.expect_keyword(Keyword::Do)?;
             self.skip_newlines()?;
@@ -1039,7 +1169,7 @@ impl<'a> Parser<'a> {
             }
             let done_span = self.current_span;
             self.advance();
-            (body, Some(done_span), self.current_span)
+            (body, Some(done_span), done_span)
         };
 
         self.pop_depth();

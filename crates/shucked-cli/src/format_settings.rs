@@ -3,11 +3,11 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow};
 use shucked_cache::{CacheKey, CacheKeyHasher};
-use shucked_config::{
-    ConfigArguments, FormatExclusions, FormatSettingsPatch, ShuckConfig, load_project_config,
-};
+use shucked_config::{ConfigArguments, FormatExclusions, FormatSettingsPatch, ShuckConfig};
 use shucked_formatter::{IndentStyle, ShellDialect as FormatDialect, ShellFormatOptions};
 use shucked_linter::{CompiledPerFileShellList, PerFileShell, ShellDialect as LinterShellDialect};
+
+use crate::project_config::load_project_config;
 
 const CLI_INDENT_WIDTH_ERROR: &str = "`--indent-width` must be at least 1";
 const CONFIG_INDENT_WIDTH_ERROR: &str = "`[format].indent-width` must be at least 1";

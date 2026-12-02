@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -14,21 +15,48 @@ fn shellcheck_available() -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-fn run_shellcheck(args: &[&str], cwd: &std::path::Path) -> Output {
-    Command::new("shellcheck")
-        .args(args)
+fn isolated(program: impl AsRef<OsStr>, cwd: &Path) -> Command {
+    let home = cwd.join("home");
+    let mut command = Command::new(program);
+    command
         .current_dir(cwd)
-        .output()
-        .unwrap()
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", cwd.join("xdg-config"))
+        .env("XDG_CACHE_HOME", cwd.join("xdg-cache"))
+        .env("APPDATA", cwd.join("appdata").join("Roaming"))
+        .env("LOCALAPPDATA", cwd.join("appdata").join("Local"))
+        .env("SHUCKED_CONFIG_HOME", cwd.join("user-config"));
+    for name in [
+        "SHUCKED_CACHE_DIR",
+        "SHUCKED_OUTPUT_FORMAT",
+        "SHUCK_SHELLCHECK_COMPAT",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+        "CLICOLOR",
+        "NO_COLOR",
+    ] {
+        command.env_remove(name);
+    }
+    command
 }
 
-fn run_compat(args: &[&str], cwd: &std::path::Path) -> Output {
-    Command::new(assert_cmd::cargo::cargo_bin("shucked"))
-        .env("SHUCK_SHELLCHECK_COMPAT", "1")
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .unwrap()
+fn shellcheck(cwd: &Path) -> Command {
+    isolated("shellcheck", cwd)
+}
+
+fn compat(cwd: &Path) -> Command {
+    let mut command = isolated(assert_cmd::cargo::cargo_bin("shucked"), cwd);
+    command.env("SHUCK_SHELLCHECK_COMPAT", "1");
+    command
+}
+
+fn run_shellcheck(args: &[&str], cwd: &Path) -> Output {
+    shellcheck(cwd).args(args).output().unwrap()
+}
+
+fn run_compat(args: &[&str], cwd: &Path) -> Output {
+    compat(cwd).args(args).output().unwrap()
 }
 
 fn run_with_stdin(mut command: Command, stdin: &str) -> Output {
@@ -48,17 +76,14 @@ fn run_with_stdin(mut command: Command, stdin: &str) -> Output {
 }
 
 fn run_shellcheck_stdin(args: &[&str], cwd: &Path, stdin: &str) -> Output {
-    let mut command = Command::new("shellcheck");
-    command.args(args).current_dir(cwd);
+    let mut command = shellcheck(cwd);
+    command.args(args);
     run_with_stdin(command, stdin)
 }
 
 fn run_compat_stdin(args: &[&str], cwd: &Path, stdin: &str) -> Output {
-    let mut command = Command::new(assert_cmd::cargo::cargo_bin("shucked"));
-    command
-        .env("SHUCK_SHELLCHECK_COMPAT", "1")
-        .args(args)
-        .current_dir(cwd);
+    let mut command = compat(cwd);
+    command.args(args);
     run_with_stdin(command, stdin)
 }
 

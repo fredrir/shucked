@@ -186,13 +186,13 @@ fn command_suppression_base_span(stmt: &Stmt) -> Span {
         Command::Builtin(BuiltinCommand::Exit(command)) => command.span,
         Command::Decl(command) => command.span,
         Command::Binary(command) => command.span,
-        Command::Compound(command) => compound_suppression_base_span(command, stmt.span),
+        Command::Compound(command) => compound_suppression_base_span(command),
         Command::Function(command) => command.span,
         Command::AnonymousFunction(command) => command.span,
     }
 }
 
-fn compound_suppression_base_span(command: &CompoundCommand, fallback: Span) -> Span {
+fn compound_suppression_base_span(command: &CompoundCommand) -> Span {
     match command {
         CompoundCommand::If(command) => command.span,
         CompoundCommand::For(command) => command.span,
@@ -203,7 +203,8 @@ fn compound_suppression_base_span(command: &CompoundCommand, fallback: Span) -> 
         CompoundCommand::Until(command) => command.span,
         CompoundCommand::Case(command) => command.span,
         CompoundCommand::Select(command) => command.span,
-        CompoundCommand::Subshell(_) | CompoundCommand::BraceGroup(_) => fallback,
+        CompoundCommand::Subshell(command) => command.span,
+        CompoundCommand::BraceGroup(command) => command.span,
         CompoundCommand::Arithmetic(command) => command.span,
         CompoundCommand::Time(command) => command.span,
         CompoundCommand::Conditional(command) => command.span,

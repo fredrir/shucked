@@ -1,7 +1,33 @@
+use std::path::Path;
 use std::process::Command;
 
-fn command() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_shucked"))
+fn command(root: &Path) -> Command {
+    let home = root.join("home");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_shucked"));
+    command
+        .current_dir(root)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", root.join("xdg-config"))
+        .env("XDG_CACHE_HOME", root.join("xdg-cache"))
+        .env("APPDATA", root.join("appdata").join("Roaming"))
+        .env("LOCALAPPDATA", root.join("appdata").join("Local"))
+        .env("SHUCKED_CONFIG_HOME", root.join("user-config"));
+    for name in [
+        "SHUCKED_CACHE_DIR",
+        "SHUCKED_OUTPUT_FORMAT",
+        "SHUCK_SHELLCHECK_COMPAT",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+        "CLICOLOR",
+        "NO_COLOR",
+        "DOCKER_CONFIG",
+        "KUBERC",
+        "KUBECTL_KUBERC",
+    ] {
+        command.env_remove(name);
+    }
+    command
 }
 
 #[test]
@@ -17,7 +43,7 @@ fn capture_and_compare_are_offline_and_never_execute_target_commands() {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let inventory = root.path().join("target.json");
-    let capture = command()
+    let capture = command(root.path())
         .env("PATH", &bin)
         .args(["target", "capture", "--label", "deployment", "--output"])
         .arg(&inventory)
@@ -31,7 +57,7 @@ fn capture_and_compare_are_offline_and_never_execute_target_commands() {
     std::fs::remove_file(tool).unwrap();
     let source = root.path().join("script.sh");
     std::fs::write(&source, "deployment-tool\nmissing-command\n").unwrap();
-    let comparison = command()
+    let comparison = command(root.path())
         .env("PATH", "")
         .args(["target", "compare", "--target"])
         .arg(&inventory)
@@ -61,7 +87,7 @@ fn imported_inventory_integrity_is_verified_and_export_wont_overwrite() {
     let root = tempfile::tempdir().unwrap();
     let inventory = root.path().join("target.json");
     assert!(
-        command()
+        command(root.path())
             .env("PATH", root.path())
             .args(["target", "capture", "--output"])
             .arg(&inventory)
@@ -70,7 +96,7 @@ fn imported_inventory_integrity_is_verified_and_export_wont_overwrite() {
             .success()
     );
     assert!(
-        !command()
+        !command(root.path())
             .env("PATH", root.path())
             .args(["target", "capture", "--output"])
             .arg(&inventory)
@@ -83,7 +109,7 @@ fn imported_inventory_integrity_is_verified_and_export_wont_overwrite() {
         .unwrap()
         .replace("\"label\": \"workspace\"", "\"label\": \"tampered\"");
     std::fs::write(&inventory, text).unwrap();
-    let result = command()
+    let result = command(root.path())
         .args(["target", "inspect"])
         .arg(&inventory)
         .output()
@@ -97,7 +123,7 @@ fn comparison_recognizes_fish_shebang_and_source_functions() {
     let root = tempfile::tempdir().unwrap();
     let inventory = root.path().join("fish.json");
     assert!(
-        command()
+        command(root.path())
             .env("PATH", root.path())
             .args(["target", "capture", "--shell", "fish", "--output"])
             .arg(&inventory)
@@ -112,7 +138,7 @@ fn comparison_recognizes_fish_shebang_and_source_functions() {
         "#!/usr/bin/env fish\nfunction greeting\n printf hello\nend\ngreeting\n",
     )
     .unwrap();
-    let output = command()
+    let output = command(root.path())
         .args(["target", "compare", "--target"])
         .arg(&inventory)
         .arg(source)
@@ -143,7 +169,7 @@ fn explicit_capability_capture_preserves_validation_after_local_removal() {
     let marker = root.path().join("queried");
     std::fs::write(&tool, format!("#!/bin/sh\n[ \"$*\" = --version ] || exit 99\nprintf x > '{}'\nprintf 'eza fixture\\nv0.23.5\\n'\n", marker.display())).unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let plain = command()
+    let plain = command(root.path())
         .env("PATH", root.path())
         .args(["target", "capture"])
         .output()
@@ -154,7 +180,7 @@ fn explicit_capability_capture_preserves_validation_after_local_removal() {
         "filesystem-only capture must not execute metadata queries"
     );
     let inventory = root.path().join("target.json");
-    let captured = command()
+    let captured = command(root.path())
         .env("PATH", root.path())
         .args(["target", "capture", "--capabilities", "--output"])
         .arg(&inventory)
@@ -169,7 +195,7 @@ fn explicit_capability_capture_preserves_validation_after_local_removal() {
     std::fs::remove_file(tool).unwrap();
     let source = root.path().join("script.sh");
     std::fs::write(&source, "eza --icnos\neza $FLAGS --icnos\n").unwrap();
-    let output = command()
+    let output = command(root.path())
         .env("PATH", "")
         .args(["target", "compare", "--target"])
         .arg(inventory)
@@ -219,7 +245,7 @@ fn docker_and_kubectl_capture_plugins_without_running_them_or_connecting() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let inventory = root.path().join("target.json");
-    let output = command()
+    let output = command(root.path())
         .env("PATH", &bin)
         .env("HOME", root.path())
         .env("DOCKER_CONFIG", &docker_config)
@@ -242,7 +268,7 @@ fn docker_and_kubectl_capture_plugins_without_running_them_or_connecting() {
     std::fs::remove_dir_all(plugins).unwrap();
     let script = root.path().join("script.sh");
     std::fs::write(&script, "docker invented-subcommand\ndocker compose up --plugin-option\ndocker --invented-flag\nkubectl invented-subcommand\nkubectl foo-bar sub --plugin-option\n").unwrap();
-    let output = command()
+    let output = command(root.path())
         .env("PATH", "")
         .args(["target", "compare", "--target"])
         .arg(inventory)
@@ -273,7 +299,7 @@ fn kuberc_preferences_prevent_strict_unrecognized_command_claims() {
     std::fs::set_permissions(tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::create_dir(root.path().join(".kube")).unwrap();
     std::fs::write(root.path().join(".kube/kuberc"), "aliases: []\n").unwrap();
-    let output = command()
+    let output = command(root.path())
         .env("PATH", root.path())
         .env("HOME", root.path())
         .env_remove("KUBERC")

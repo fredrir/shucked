@@ -9,7 +9,7 @@ use shucked_cache::{CacheKey, CacheKeyHasher};
 use shucked_config::{
     ConfigArguments, LintConfig, LintContractActivationTypeConfig, LintContractWhenConfig,
     LintContractsConfig, LintCustomContractConfig, ShuckConfig, ZshPluginEntrypointConfig,
-    ZshPluginLoadConfig, ZshThemeLoadConfig, load_project_config,
+    ZshPluginLoadConfig, ZshThemeLoadConfig,
 };
 use shucked_linter::{
     AmbientContractActivation, AmbientContractConfig, AmbientContractEffects, AmbientContractSpec,
@@ -27,6 +27,7 @@ use crate::args::{
     PatternFrameworkNameTriple, PatternPathPair, PatternRuleSelectorPair, PatternShellPair,
     RuleSelectionArgs, ZshPluginArgs,
 };
+use crate::project_config::load_project_config;
 use shucked_discover::{ProjectRoot, normalize_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1750,9 +1751,10 @@ mod tests {
     #[test]
     fn style_rules_are_disabled_by_default() {
         let tempdir = tempdir().unwrap();
+        // zsh accepts `&;`, so only the disabled style rule could report it.
         fs::write(
             tempdir.path().join("script.sh"),
-            "#!/bin/bash\n# Exercises style-rule selection.\nprintf '%s\\n' x &;\n",
+            "#!/bin/zsh\n# Exercises style-rule selection.\nprintf '%s\\n' x &;\n",
         )
         .unwrap();
 

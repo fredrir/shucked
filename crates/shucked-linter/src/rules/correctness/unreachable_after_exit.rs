@@ -34,7 +34,6 @@ impl Violation for UnreachableAfterExit {
 }
 
 pub fn unreachable_after_exit(checker: &mut Checker) {
-    let source = checker.source();
     let short_circuit_lists = checker.facts().command_facts().lists();
     let commands = checker.facts().commands();
     let semantic_analysis = checker.semantic_analysis();
@@ -62,10 +61,7 @@ pub fn unreachable_after_exit(checker: &mut Checker) {
                 })
                 .collect(),
         );
-        for span in unreachable_spans
-            .into_iter()
-            .map(|span| trim_trailing_terminator(span, source))
-        {
+        for span in unreachable_spans {
             diagnostics.push(
                 Diagnostic::new(
                     UnreachableAfterExit {
@@ -411,19 +407,6 @@ fn outermost_unreachable_spans(mut spans: Vec<shucked_ast::Span>) -> Vec<shucked
 
 fn span_contained_by(inner: shucked_ast::Span, outer: shucked_ast::Span) -> bool {
     outer.start.offset() <= inner.start.offset() && inner.end.offset() <= outer.end.offset()
-}
-
-fn trim_trailing_terminator(span: Span, source: &str) -> Span {
-    let trimmed = span.slice(source).trim_end_matches(char::is_whitespace);
-    let trimmed = trimmed
-        .strip_suffix("&&")
-        .or_else(|| trimmed.strip_suffix("||"))
-        .unwrap_or(trimmed);
-    let trimmed = trimmed
-        .trim_end_matches(char::is_whitespace)
-        .trim_end_matches(';')
-        .trim_end_matches(char::is_whitespace);
-    Span::from_positions(span.start, span.start.advanced_by(trimmed))
 }
 
 #[cfg(test)]

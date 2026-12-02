@@ -8,21 +8,28 @@ impl<'a> Parser<'a> {
             .cloned()
             .map(|options| ShellProfile::with_zsh_options(self.dialect, options))
             .unwrap_or_else(|| self.shell_profile.clone());
-        let inner_parser =
+        let mut inner_parser =
             Parser::with_limits_and_profile(source, remaining_depth, self.fuel, nested_profile);
+        inner_parser.aliases = Arc::clone(&self.aliases);
+        inner_parser.expand_aliases = self.expand_aliases;
         let mut output = inner_parser.parse();
-        if output.is_ok() {
-            Self::materialize_stmt_seq_source_backing(&mut output.file.body, source);
-            Self::rebase_file(&mut output.file, base);
-            output.file.body
-        } else {
-            StmtSeq {
-                leading_comments: Vec::new(),
-                stmts: Vec::new(),
-                trailing_comments: Vec::new(),
-                span: Span::from_positions(base, base),
-            }
-        }
+        // A broken body still yields its recovered statements; its errors surface on the outer parse.
+        self.deferred_diagnostics
+            .get_mut()
+            .extend(Self::rebased_diagnostics(&output.diagnostics, base));
+        Self::materialize_stmt_seq_source_backing(&mut output.file.body, source);
+        Self::rebase_file(&mut output.file, base);
+        output.file.body
+    }
+
+    pub(super) fn rebased_diagnostics(
+        diagnostics: &[ParseDiagnostic],
+        base: Position,
+    ) -> impl Iterator<Item = ParseDiagnostic> + '_ {
+        diagnostics.iter().map(move |diagnostic| ParseDiagnostic {
+            message: diagnostic.message.clone(),
+            span: diagnostic.span.rebased(base),
+        })
     }
 
     pub(super) fn nested_stmt_seq_from_current_input(
@@ -148,6 +155,7 @@ impl<'a> Parser<'a> {
     pub(super) fn rebase_stmt(stmt: &mut Stmt, base: Position) {
         stmt.span = stmt.span.rebased(base);
         Self::rebase_comments(&mut stmt.leading_comments, base);
+        Self::rebase_comments(&mut stmt.interior_comments, base);
         stmt.terminator_span = stmt.terminator_span.map(|span| span.rebased(base));
         if let Some(comment) = &mut stmt.inline_comment {
             let base_offset = TextSize::new(base.offset() as u32);
@@ -308,7 +316,25 @@ impl<'a> Parser<'a> {
                         left_brace_span: left_brace_span.rebased(base),
                         right_brace_span: right_brace_span.rebased(base),
                     },
+                    IfSyntax::Mixed { fi_span } => IfSyntax::Mixed {
+                        fi_span: fi_span.map(|span| span.rebased(base)),
+                    },
                 };
+                for branch in &mut command.branch_syntax {
+                    *branch = match *branch {
+                        IfBranchSyntax::Then { then_span } => IfBranchSyntax::Then {
+                            then_span: then_span.rebased(base),
+                        },
+                        IfBranchSyntax::Brace {
+                            left_brace_span,
+                            right_brace_span,
+                        } => IfBranchSyntax::Brace {
+                            left_brace_span: left_brace_span.rebased(base),
+                            right_brace_span: right_brace_span.rebased(base),
+                        },
+                        IfBranchSyntax::Short => IfBranchSyntax::Short,
+                    };
+                }
                 Self::rebase_stmt_seq(&mut command.condition, base);
                 Self::rebase_stmt_seq(&mut command.then_branch, base);
                 for (condition, body) in &mut command.elif_branches {
@@ -403,7 +429,10 @@ impl<'a> Parser<'a> {
             }
             CompoundCommand::Foreach(command) => {
                 command.span = command.span.rebased(base);
-                command.variable_span = command.variable_span.rebased(base);
+                for target in &mut command.targets {
+                    target.span = target.span.rebased(base);
+                    Self::rebase_word(&mut target.word, base);
+                }
                 Self::rebase_words(&mut command.words, base);
                 command.syntax = match command.syntax {
                     ForeachSyntax::ParenBrace {
@@ -417,6 +446,26 @@ impl<'a> Parser<'a> {
                         left_brace_span: left_brace_span.rebased(base),
                         right_brace_span: right_brace_span.rebased(base),
                     },
+                    ForeachSyntax::ParenDoDone {
+                        left_paren_span,
+                        right_paren_span,
+                        do_span,
+                        done_span,
+                    } => ForeachSyntax::ParenDoDone {
+                        left_paren_span: left_paren_span.rebased(base),
+                        right_paren_span: right_paren_span.rebased(base),
+                        do_span: do_span.rebased(base),
+                        done_span: done_span.rebased(base),
+                    },
+                    ForeachSyntax::ParenEnd {
+                        left_paren_span,
+                        right_paren_span,
+                        end_span,
+                    } => ForeachSyntax::ParenEnd {
+                        left_paren_span: left_paren_span.rebased(base),
+                        right_paren_span: right_paren_span.rebased(base),
+                        end_span: end_span.rebased(base),
+                    },
                     ForeachSyntax::InDoDone {
                         in_span,
                         do_span,
@@ -425,6 +474,19 @@ impl<'a> Parser<'a> {
                         in_span: in_span.rebased(base),
                         do_span: do_span.rebased(base),
                         done_span: done_span.rebased(base),
+                    },
+                    ForeachSyntax::InBrace {
+                        in_span,
+                        left_brace_span,
+                        right_brace_span,
+                    } => ForeachSyntax::InBrace {
+                        in_span: in_span.rebased(base),
+                        left_brace_span: left_brace_span.rebased(base),
+                        right_brace_span: right_brace_span.rebased(base),
+                    },
+                    ForeachSyntax::InEnd { in_span, end_span } => ForeachSyntax::InEnd {
+                        in_span: in_span.rebased(base),
+                        end_span: end_span.rebased(base),
                     },
                 };
                 Self::rebase_stmt_seq(&mut command.body, base);
@@ -474,12 +536,14 @@ impl<'a> Parser<'a> {
             CompoundCommand::Select(command) => {
                 command.span = command.span.rebased(base);
                 command.variable_span = command.variable_span.rebased(base);
-                command.done_span = command.done_span.rebased(base);
+                command.done_span = command.done_span.map(|span| span.rebased(base));
                 Self::rebase_words(&mut command.words, base);
                 Self::rebase_stmt_seq(&mut command.body, base);
             }
-            CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
-                Self::rebase_stmt_seq(commands, base);
+            CompoundCommand::Subshell(SubshellCommand { body, span })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body, span }) => {
+                *span = span.rebased(base);
+                Self::rebase_stmt_seq(body, base);
             }
             CompoundCommand::Arithmetic(command) => {
                 command.span = command.span.rebased(base);
@@ -591,8 +655,9 @@ impl<'a> Parser<'a> {
             CompoundCommand::Select(command) => {
                 Self::materialize_stmt_seq_source_backing(&mut command.body, source)
             }
-            CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
-                Self::materialize_stmt_seq_source_backing(commands, source);
+            CompoundCommand::Subshell(SubshellCommand { body, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) => {
+                Self::materialize_stmt_seq_source_backing(body, source);
             }
             CompoundCommand::Arithmetic(_) => {}
             CompoundCommand::Time(command) => {
@@ -1565,6 +1630,11 @@ impl<'a> Parser<'a> {
             }
             ConditionalExpr::Pattern(pattern) => Self::rebase_pattern(pattern, base),
             ConditionalExpr::VarRef(var_ref) => Self::rebase_var_ref(var_ref, base),
+            ConditionalExpr::Module(module) => {
+                module.span = module.span.rebased(base);
+                Self::rebase_word(&mut module.name, base);
+                Self::rebase_words(&mut module.operands, base);
+            }
         }
     }
 

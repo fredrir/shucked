@@ -28,4 +28,4 @@ mod functions;
 mod support;
 mod surface;
 
-use support::{with_facts, with_facts_dialect};
+use support::{with_facts, with_facts_dialect, with_recovered_facts_dialect};

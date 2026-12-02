@@ -52,10 +52,8 @@ fn redirect_diagnostics_for_pipeline(
             fact.redirect_facts()
                 .iter()
                 .filter_map(|redirect| {
-                    let operator_span =
-                        stdout_redirect_span_before_pipe(redirect, source).filter(|_| {
-                            !has_independent_stderr_to_stdout_dup(fact.redirect_facts(), redirect)
-                        })?;
+                    let operator_span = stdout_redirect_span_before_pipe(redirect, source)
+                        .filter(|_| !has_stderr_to_stdout_dup(fact.redirect_facts()))?;
                     let fix = move_redirect_after_pipeline_fix(redirect, pipeline, source)?;
                     Some((operator_span, fix))
                 })
@@ -116,14 +114,8 @@ fn redirect_deletion_span(span: Span, source: &str) -> Span {
     )
 }
 
-fn has_independent_stderr_to_stdout_dup(
-    redirects: &[crate::RedirectFact<'_>],
-    stdout_redirect: &crate::RedirectFact<'_>,
-) -> bool {
-    redirects.iter().any(|redirect| {
-        is_stderr_to_stdout_dup(redirect)
-            && !is_synthetic_append_both_dup(redirect, stdout_redirect)
-    })
+fn has_stderr_to_stdout_dup(redirects: &[crate::RedirectFact<'_>]) -> bool {
+    redirects.iter().any(is_stderr_to_stdout_dup)
 }
 
 fn is_stderr_to_stdout_dup(redirect: &crate::RedirectFact<'_>) -> bool {
@@ -132,14 +124,6 @@ fn is_stderr_to_stdout_dup(redirect: &crate::RedirectFact<'_>) -> bool {
         && redirect
             .analysis()
             .is_some_and(|analysis| analysis.numeric_descriptor_target == Some(1))
-}
-
-fn is_synthetic_append_both_dup(
-    dup_redirect: &crate::RedirectFact<'_>,
-    stdout_redirect: &crate::RedirectFact<'_>,
-) -> bool {
-    stdout_redirect.redirect().kind == RedirectKind::Append
-        && dup_redirect.redirect().span.start == stdout_redirect.redirect().span.start
 }
 
 fn stdout_redirect_span_before_pipe(
@@ -157,6 +141,7 @@ fn stdout_redirect_span_before_pipe(
             | RedirectKind::Clobber
             | RedirectKind::Append
             | RedirectKind::OutputBoth
+            | RedirectKind::AppendBoth
     ) {
         return None;
     }
@@ -164,28 +149,7 @@ fn stdout_redirect_span_before_pipe(
     redirect
         .analysis()?
         .is_file_target()
-        .then(|| redirect_operator_span(redirect, source))
-        .flatten()
-}
-
-fn redirect_operator_span(redirect: &crate::RedirectFact<'_>, source: &str) -> Option<Span> {
-    let target_span = redirect.target_span()?;
-    let operator_slice =
-        source.get(redirect.redirect().span.start.offset()..target_span.start.offset())?;
-    let operator_start = operator_slice.find('>')?;
-    let operator_end = operator_slice.rfind(|ch: char| !ch.is_whitespace())? + 1;
-    let operator_start_pos = redirect
-        .redirect()
-        .span
-        .start
-        .advanced_by(&operator_slice[..operator_start]);
-    let operator_end_pos = redirect
-        .redirect()
-        .span
-        .start
-        .advanced_by(&operator_slice[..operator_end]);
-
-    Some(Span::from_positions(operator_start_pos, operator_end_pos))
+        .then(|| redirect.operator_span_from_arrow(source))
 }
 
 #[cfg(test)]

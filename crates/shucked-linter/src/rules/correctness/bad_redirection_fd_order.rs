@@ -43,6 +43,7 @@ fn malformed_numeric_target_span(redirect: &RedirectFact<'_>, source: &str) -> O
             | RedirectKind::Clobber
             | RedirectKind::Append
             | RedirectKind::OutputBoth
+            | RedirectKind::AppendBoth
     ) {
         return None;
     }

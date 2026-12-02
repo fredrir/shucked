@@ -14,6 +14,8 @@ impl<'a> Lexer<'a> {
         self.advance();
 
         let mut depth = 2;
+        // zsh reads a `${...}` inside `$((...))` whole, so a `)` in it does not count.
+        let skips_parameter_bodies = self.current_zsh_options().is_some();
         while let Some(c) = self.peek_char() {
             match c {
                 '\\' => {
@@ -22,6 +24,11 @@ impl<'a> Lexer<'a> {
                     if let Some(next) = self.peek_char() {
                         Self::push_capture_char(content, next);
                         self.advance();
+                    }
+                }
+                '$' if skips_parameter_bodies && self.second_char() == Some('{') => {
+                    if !self.read_braced_parameter_text_into(content, false, 0) {
+                        return false;
                     }
                 }
                 '\'' => {
@@ -91,6 +98,86 @@ impl<'a> Lexer<'a> {
             }
         }
 
+        false
+    }
+
+    /// Copies a `${...}` verbatim through its closing brace, reporting whether it closed.
+    /// zsh also nests on a bare unquoted `{`, which bash leaves as text.
+    fn read_braced_parameter_text_into(
+        &mut self,
+        content: &mut Option<String>,
+        counts_bare_braces: bool,
+        subst_depth: usize,
+    ) -> bool {
+        debug_assert_eq!(self.peek_char(), Some('$'));
+        // bash pairs `'` in a `${...}` even inside double quotes; zsh keeps it literal there.
+        let pairs_quoted_single_quotes = self.current_zsh_options().is_none();
+        let mut depth = 0usize;
+        let mut double_quote_depths = SmallVec::<[usize; 2]>::new();
+        let mut in_single = false;
+        while let Some(c) = self.peek_char() {
+            if in_single {
+                Self::push_capture_char(content, c);
+                self.advance();
+                in_single = c != '\'';
+                continue;
+            }
+            let in_double = double_quote_depths.last() == Some(&depth);
+            match c {
+                '`' => {
+                    self.read_command_subst_backtick_segment_into(content);
+                    continue;
+                }
+                '$' if self.second_char() == Some('(') => {
+                    Self::push_capture_char(content, c);
+                    self.advance();
+                    let closed = if self.second_char() == Some('(') {
+                        self.read_arithmetic_expansion_into(content)
+                    } else {
+                        Self::push_capture_char(content, '(');
+                        self.advance();
+                        self.read_command_subst_into_depth(content, subst_depth + 1)
+                    };
+                    if !closed {
+                        return false;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            Self::push_capture_char(content, c);
+            self.advance();
+            match c {
+                '\\' => {
+                    if let Some(next) = self.peek_char() {
+                        Self::push_capture_char(content, next);
+                        self.advance();
+                    }
+                }
+                '\'' if double_quote_depths.is_empty()
+                    || (pairs_quoted_single_quotes && !in_double) =>
+                {
+                    in_single = true
+                }
+                '"' if in_double => {
+                    double_quote_depths.pop();
+                }
+                '"' => double_quote_depths.push(depth),
+                '$' if self.peek_char() == Some('{') => {
+                    Self::push_capture_char(content, '{');
+                    self.advance();
+                    depth += 1;
+                }
+                '{' if counts_bare_braces && double_quote_depths.is_empty() => depth += 1,
+                '}' if !in_double => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
         false
     }
 
@@ -189,7 +276,10 @@ impl<'a> Lexer<'a> {
                     } else if self.peek_char() == Some('{') {
                         Self::push_capture_char(content, '{');
                         self.advance();
-                        if !self.read_param_expansion_into(content, segment_start, false) {
+                        if self
+                            .read_param_expansion_into(content, segment_start, false)
+                            .is_err()
+                        {
                             return false;
                         }
                     } else if self.peek_char() == Some('[') {
@@ -560,6 +650,32 @@ impl<'a> Lexer<'a> {
                         at_command_start = false;
                     }
                 }
+                '$' if self.second_char() == Some('{') => {
+                    let had_word = !current_word.is_empty();
+                    Self::flush_command_subst_keyword(
+                        &mut current_word,
+                        &mut pending_case_headers,
+                        &mut case_clause_depths,
+                        depth,
+                        &mut current_word_started_at_command_start,
+                    );
+                    if had_word && expecting_redirection_target {
+                        expecting_redirection_target = false;
+                    }
+                    let counts_bare_braces = self.current_zsh_options().is_some();
+                    if !self.read_braced_parameter_text_into(
+                        content,
+                        counts_bare_braces,
+                        subst_depth,
+                    ) {
+                        return false;
+                    }
+                    if expecting_redirection_target {
+                        expecting_redirection_target = false;
+                    } else {
+                        at_command_start = false;
+                    }
+                }
                 '$' if self.second_char() == Some('\'') => {
                     let had_word = !current_word.is_empty();
                     Self::flush_command_subst_keyword(
@@ -748,15 +864,20 @@ impl<'a> Lexer<'a> {
     /// Read parameter expansion content after `${`, handling nested braces and quotes.
     /// In bash, quotes inside `${...}` (e.g. `${arr["key"]}`) don't terminate the
     /// outer double-quoted string. Appends chars including closing `}` to `content`.
+    /// Reads through the closing `}` and reports whether the text stayed source-backed.
     pub(in crate::parser) fn read_param_expansion_into(
         &mut self,
         content: &mut Option<String>,
         segment_start: Position,
-        preserve_escape_width: bool,
-    ) -> bool {
+        inside_double_quotes: bool,
+    ) -> Result<bool, LexerErrorKind> {
+        // zsh keeps `'` literal inside a double-quoted `${...}`; bash pairs it up.
+        let literal_single_quotes = inside_double_quotes && self.current_zsh_options().is_some();
+        // An unquoted bare `{` nests in zsh; bash and double-quoted zsh leave it as text.
+        let counts_bare_braces = !inside_double_quotes && self.current_zsh_options().is_some();
         let mut borrowable = true;
+        let mut closed = false;
         let mut depth = 1;
-        let mut literal_brace_depth = 0usize;
         let mut in_single = false;
         let mut in_double = false;
         let mut double_quote_depth = 0usize;
@@ -793,20 +914,16 @@ impl<'a> Lexer<'a> {
                 '}' if !in_single && (!in_double || depth > double_quote_depth) => {
                     self.advance();
                     Self::push_capture_char(content, '}');
-                    if depth == 1
-                        && literal_brace_depth > 0
-                        && self.has_later_top_level_param_expansion_closer(depth)
-                    {
-                        literal_brace_depth -= 1;
-                        continue;
-                    }
                     depth -= 1;
                     if depth == 0 {
+                        closed = true;
                         break;
                     }
                 }
                 '{' if !in_single && !in_double => {
-                    literal_brace_depth += 1;
+                    if counts_bare_braces {
+                        depth += 1;
+                    }
                     Self::push_capture_char(content, '{');
                     self.advance();
                 }
@@ -820,8 +937,27 @@ impl<'a> Lexer<'a> {
                 '\'' => {
                     Self::push_capture_char(content, '\'');
                     self.advance();
-                    if !in_double {
+                    if !in_double && !literal_single_quotes {
                         in_single = true;
+                    }
+                }
+                '`' => {
+                    Self::push_capture_char(content, '`');
+                    self.advance();
+                    loop {
+                        let Some(inner) = self.advance() else {
+                            return Err(LexerErrorKind::BacktickSubstitution);
+                        };
+                        Self::push_capture_char(content, inner);
+                        match inner {
+                            '`' => break,
+                            '\\' => {
+                                if let Some(escaped) = self.advance() {
+                                    Self::push_capture_char(content, escaped);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 '\\' => {
@@ -849,7 +985,7 @@ impl<'a> Lexer<'a> {
                                     segment_start,
                                     escape_start,
                                 );
-                                if preserve_escape_width {
+                                if inside_double_quotes {
                                     Self::push_capture_char(content, '\x00');
                                 }
                                 Self::push_capture_char(content, esc);
@@ -860,7 +996,6 @@ impl<'a> Lexer<'a> {
                                 Self::push_capture_char(content, '\\');
                                 Self::push_capture_char(content, '}');
                                 self.advance();
-                                literal_brace_depth = literal_brace_depth.saturating_sub(1);
                             }
                             _ => {
                                 Self::push_capture_char(content, '\\');
@@ -871,6 +1006,19 @@ impl<'a> Lexer<'a> {
                     } else {
                         Self::push_capture_char(content, '\\');
                     }
+                }
+                // bash runs `<(...)` inside an operand, so a `}` in its body does not close the `${`.
+                '<' | '>'
+                    if !in_double
+                        && !inside_double_quotes
+                        && self.second_char() == Some('(')
+                        && self.current_zsh_options().is_none() =>
+                {
+                    Self::push_capture_char(content, c);
+                    self.advance();
+                    Self::push_capture_char(content, '(');
+                    self.advance();
+                    self.read_command_subst_into(content);
                 }
                 '$' => {
                     Self::push_capture_char(content, '$');
@@ -891,8 +1039,8 @@ impl<'a> Lexer<'a> {
                         borrowable &= self.read_param_expansion_into(
                             content,
                             segment_start,
-                            preserve_escape_width,
-                        );
+                            inside_double_quotes,
+                        )?;
                     }
                 }
                 _ => {
@@ -901,78 +1049,16 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-        borrowable
-    }
 
-    pub(in crate::parser) fn has_later_top_level_param_expansion_closer(
-        &self,
-        target_depth: usize,
-    ) -> bool {
-        let mut chars = self.lookahead_chars().peekable();
-        let mut depth = target_depth;
-        let mut in_single = false;
-        let mut in_double = false;
-        let mut double_quote_depth = 0usize;
-
-        while let Some(ch) = chars.next() {
-            if in_single {
-                match ch {
-                    '\'' => in_single = false,
-                    '\\' if chars.peek() == Some(&'"') => {
-                        chars.next();
-                    }
-                    '\\' => {}
-                    _ => {}
-                }
-                continue;
-            }
-
-            if in_double {
-                match ch {
-                    '"' => {
-                        in_double = false;
-                        double_quote_depth = 0;
-                    }
-                    '\\' => {
-                        chars.next();
-                    }
-                    '$' if chars.peek() == Some(&'{') => {
-                        chars.next();
-                        depth += 1;
-                    }
-                    '}' if depth > double_quote_depth => {
-                        depth -= 1;
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-
-            match ch {
-                '\n' if depth == target_depth => return false,
-                '\'' => in_single = true,
-                '"' => {
-                    in_double = true;
-                    double_quote_depth = depth;
-                }
-                '\\' => {
-                    chars.next();
-                }
-                '$' if chars.peek() == Some(&'{') => {
-                    chars.next();
-                    depth += 1;
-                }
-                '}' => {
-                    if depth == target_depth {
-                        return true;
-                    }
-                    depth -= 1;
-                }
-                _ => {}
-            }
+        if closed {
+            Ok(borrowable)
+        } else if in_single {
+            Err(LexerErrorKind::SingleQuote)
+        } else if in_double {
+            Err(LexerErrorKind::DoubleQuote)
+        } else {
+            Err(LexerErrorKind::ParameterExpansion)
         }
-
-        false
     }
 }
 

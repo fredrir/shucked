@@ -1,11 +1,11 @@
 use shucked_ast::{
-    ArithmeticForCommand, Assignment, AssignmentValue, BourneParameterExpansion, BuiltinCommand,
-    Command, CommandSubstitutionSyntax, CompoundCommand, ConditionalExpr, DeclClause, DeclOperand,
-    File, FunctionDef, Heredoc, HeredocBody, HeredocBodyPart, HeredocBodyPartNode,
-    ParameterExpansion, ParameterExpansionSyntax, ParameterOp, Pattern, PatternPart,
-    PatternPartNode, Redirect, RedirectKind, Stmt, StmtSeq, Subscript, TextRange, TextSize, VarRef,
-    Word, WordPart, WordPartNode, ZshExpansionOperation, ZshExpansionTarget, ZshGlobSegment,
-    ZshParameterExpansion,
+    ArithmeticForCommand, Assignment, AssignmentValue, BourneParameterExpansion, BraceGroupCommand,
+    BuiltinCommand, Command, CommandSubstitutionSyntax, CompoundCommand, ConditionalExpr,
+    DeclClause, DeclOperand, File, FunctionDef, Heredoc, HeredocBody, HeredocBodyPart,
+    HeredocBodyPartNode, ParameterExpansion, ParameterExpansionSyntax, ParameterOp, Pattern,
+    PatternPart, PatternPartNode, Redirect, RedirectKind, Stmt, StmtSeq, Subscript,
+    SubshellCommand, TextRange, TextSize, VarRef, Word, WordPart, WordPartNode,
+    ZshExpansionOperation, ZshExpansionTarget, ZshGlobSegment, ZshParameterExpansion,
 };
 /// A syntactic region that affects source interpretation.
 ///
@@ -478,11 +478,11 @@ impl<'a> RegionCollector<'a> {
             Command::Compound(command) => {
                 if self.collect_folding_ranges
                     && record_folding_range
-                    && let Some(end) = compound_folding_end(command, self._source)
+                    && let Some(end) = compound_folding_end(command)
                 {
                     push_bounded_range(
                         &mut self.structural_folding_ranges,
-                        compound_folding_start(command, statement_range.start(), self._source),
+                        compound_folding_start(command, statement_range.start()),
                         end,
                     );
                 }
@@ -490,7 +490,7 @@ impl<'a> RegionCollector<'a> {
             }
             Command::Function(function @ FunctionDef { header, body, .. }) => {
                 if self.collect_folding_ranges
-                    && let Some(end) = statement_folding_end(body, self._source)
+                    && let Some(end) = statement_folding_end(body)
                 {
                     push_bounded_range(
                         &mut self.structural_folding_ranges,
@@ -505,7 +505,7 @@ impl<'a> RegionCollector<'a> {
             }
             Command::AnonymousFunction(function) => {
                 if self.collect_folding_ranges
-                    && let Some(end) = statement_folding_end(&function.body, self._source)
+                    && let Some(end) = statement_folding_end(&function.body)
                 {
                     push_bounded_range(
                         &mut self.structural_folding_ranges,
@@ -651,7 +651,8 @@ impl<'a> RegionCollector<'a> {
                 }
                 self.visit_stmt_seq(&command.body);
             }
-            CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
+            CompoundCommand::Subshell(SubshellCommand { body: commands, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => {
                 self.visit_stmt_seq(commands);
             }
             CompoundCommand::Always(command) => {
@@ -777,6 +778,12 @@ impl<'a> RegionCollector<'a> {
             ConditionalExpr::Word(word) | ConditionalExpr::Regex(word) => self.visit_word(word),
             ConditionalExpr::Pattern(pattern) => self.visit_pattern(pattern),
             ConditionalExpr::VarRef(reference) => self.visit_var_ref_subscript(reference),
+            ConditionalExpr::Module(expression) => {
+                self.visit_word(&expression.name);
+                for operand in &expression.operands {
+                    self.visit_word(operand);
+                }
+            }
         }
     }
 
@@ -950,6 +957,10 @@ impl<'a> RegionCollector<'a> {
             ZshExpansionTarget::Nested(parameter) => self.visit_parameter_expansion(parameter),
             ZshExpansionTarget::Word(word) => self.visit_word(word),
             ZshExpansionTarget::Empty => {}
+        }
+
+        for subscript in &syntax.chained_subscripts {
+            self.visit_subscript(Some(subscript));
         }
 
         for modifier in &syntax.modifiers {
@@ -1269,9 +1280,8 @@ fn compound_range(command: &CompoundCommand) -> TextRange {
         CompoundCommand::Until(command) => command.span.to_range(),
         CompoundCommand::Case(command) => command.span.to_range(),
         CompoundCommand::Select(command) => command.span.to_range(),
-        CompoundCommand::Subshell(sequence) | CompoundCommand::BraceGroup(sequence) => {
-            sequence.span.to_range()
-        }
+        CompoundCommand::Subshell(command) => command.span.to_range(),
+        CompoundCommand::BraceGroup(command) => command.span.to_range(),
         CompoundCommand::Arithmetic(command) => command.span.to_range(),
         CompoundCommand::Time(command) => command.span.to_range(),
         CompoundCommand::Conditional(command) => command.span.to_range(),
@@ -1296,38 +1306,29 @@ fn push_bounded_range(ranges: &mut Vec<TextRange>, start: TextSize, end: TextSiz
     }
 }
 
-fn statement_folding_end(statement: &Stmt, source: &str) -> Option<TextSize> {
+fn statement_folding_end(statement: &Stmt) -> Option<TextSize> {
     match &statement.command {
-        Command::Compound(command) => compound_folding_end(command, source),
-        Command::Function(function) => statement_folding_end(&function.body, source),
-        Command::AnonymousFunction(function) => statement_folding_end(&function.body, source),
+        Command::Compound(command) => compound_folding_end(command),
+        Command::Function(function) => statement_folding_end(&function.body),
+        Command::AnonymousFunction(function) => statement_folding_end(&function.body),
         Command::Simple(_) | Command::Builtin(_) | Command::Decl(_) | Command::Binary(_) => {
             Some(statement.span.to_range().end())
         }
     }
 }
 
-fn compound_folding_start(command: &CompoundCommand, fallback: TextSize, source: &str) -> TextSize {
+fn compound_folding_start(command: &CompoundCommand, fallback: TextSize) -> TextSize {
     match command {
-        CompoundCommand::Subshell(sequence) => {
-            delimiter_before(source, sequence.span.to_range().start(), '(').unwrap_or(fallback)
-        }
-        CompoundCommand::BraceGroup(sequence) => {
-            delimiter_before(source, sequence.span.to_range().start(), '{').unwrap_or(fallback)
-        }
+        CompoundCommand::Subshell(command) => command.span.to_range().start(),
+        CompoundCommand::BraceGroup(command) => command.span.to_range().start(),
         _ => fallback,
     }
 }
 
-fn compound_folding_end(command: &CompoundCommand, source: &str) -> Option<TextSize> {
+fn compound_folding_end(command: &CompoundCommand) -> Option<TextSize> {
     let close_start = |span: shucked_ast::Span| span.to_range().start();
     match command {
-        CompoundCommand::If(command) => Some(match command.syntax {
-            shucked_ast::IfSyntax::ThenFi { fi_span, .. } => close_start(fi_span),
-            shucked_ast::IfSyntax::Brace {
-                right_brace_span, ..
-            } => close_start(right_brace_span),
-        }),
+        CompoundCommand::If(command) => command.close_span().map(close_start),
         CompoundCommand::For(command) => Some(match command.syntax {
             shucked_ast::ForSyntax::InDoDone { done_span, .. }
             | shucked_ast::ForSyntax::ParenDoDone { done_span, .. } => close_start(done_span),
@@ -1350,38 +1351,29 @@ fn compound_folding_end(command: &CompoundCommand, source: &str) -> Option<TextS
         CompoundCommand::Foreach(command) => Some(match command.syntax {
             shucked_ast::ForeachSyntax::ParenBrace {
                 right_brace_span, ..
+            }
+            | shucked_ast::ForeachSyntax::InBrace {
+                right_brace_span, ..
             } => close_start(right_brace_span),
-            shucked_ast::ForeachSyntax::InDoDone { done_span, .. } => close_start(done_span),
+            shucked_ast::ForeachSyntax::InDoDone { done_span, .. }
+            | shucked_ast::ForeachSyntax::ParenDoDone { done_span, .. } => close_start(done_span),
+            shucked_ast::ForeachSyntax::ParenEnd { end_span, .. }
+            | shucked_ast::ForeachSyntax::InEnd { end_span, .. } => close_start(end_span),
         }),
         CompoundCommand::ArithmeticFor(command) => command.done_span.map(close_start),
         CompoundCommand::While(command) => command.done_span.map(close_start),
         CompoundCommand::Until(command) => command.done_span.map(close_start),
         CompoundCommand::Case(command) => Some(close_start(command.esac_span)),
-        CompoundCommand::Select(command) => Some(close_start(command.done_span)),
-        CompoundCommand::Subshell(sequence) => Some(
-            delimiter_before(source, sequence.span.to_range().end(), ')')
-                .unwrap_or_else(|| sequence.span.to_range().end()),
-        ),
-        CompoundCommand::BraceGroup(sequence) => Some(
-            delimiter_before(source, sequence.span.to_range().end(), '}')
-                .unwrap_or_else(|| sequence.span.to_range().end()),
-        ),
+        CompoundCommand::Select(command) => command.done_span.map(close_start),
+        CompoundCommand::Subshell(command) => Some(close_start(command.right_paren_span())),
+        CompoundCommand::BraceGroup(command) => Some(close_start(command.right_brace_span())),
         CompoundCommand::Always(command) => Some(command.always_body.span.to_range().end()),
-        CompoundCommand::Time(command) => command
-            .command
-            .as_deref()
-            .and_then(|statement| statement_folding_end(statement, source)),
-        CompoundCommand::Coproc(command) => statement_folding_end(&command.body, source),
+        CompoundCommand::Time(command) => {
+            command.command.as_deref().and_then(statement_folding_end)
+        }
+        CompoundCommand::Coproc(command) => statement_folding_end(&command.body),
         CompoundCommand::Arithmetic(_) | CompoundCommand::Conditional(_) => None,
     }
-}
-
-fn delimiter_before(source: &str, offset: TextSize, delimiter: char) -> Option<TextSize> {
-    let prefix = source.get(..usize::from(offset).min(source.len()))?;
-    let trimmed = prefix.trim_end_matches(char::is_whitespace);
-    trimmed
-        .ends_with(delimiter)
-        .then(|| TextSize::new(trimmed.len().saturating_sub(delimiter.len_utf8()) as u32))
 }
 
 fn heredoc_closing_marker_range(heredoc: &Heredoc, source: &str) -> Option<TextRange> {
@@ -1904,7 +1896,9 @@ mod tests {
     #[test]
     fn ignores_incomplete_parameter_expansion_recovery_edges() {
         let source = "echo ${var:1\n";
-        let regions = regions(source);
+        let output = Parser::new(source).parse();
+        assert!(output.is_err());
+        let regions = RegionIndex::new(source, &output.file);
         let parameter_start = source.find("${").unwrap();
         let range = TextRange::new(
             TextSize::new(parameter_start as u32),

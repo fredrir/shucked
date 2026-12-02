@@ -3064,6 +3064,16 @@ impl<'out, 'a, 'norm> WordFactCollector<'out, 'a, 'norm> {
                     );
                 });
             }
+            ConditionalExpr::Module(expr) => {
+                for operand in &expr.operands {
+                    self.push_word_with_surface(
+                        operand,
+                        WordFactContext::Expansion(ExpansionContext::StringTestOperand),
+                        WordFactHostKind::Direct,
+                        surface_context,
+                    );
+                }
+            }
         }
     }
 
@@ -3087,7 +3097,8 @@ impl<'out, 'a, 'norm> WordFactCollector<'out, 'a, 'norm> {
             ConditionalExpr::Word(_)
             | ConditionalExpr::Regex(_)
             | ConditionalExpr::Pattern(_)
-            | ConditionalExpr::VarRef(_) => {}
+            | ConditionalExpr::VarRef(_)
+            | ConditionalExpr::Module(_) => {}
         }
     }
 
@@ -3108,7 +3119,8 @@ impl<'out, 'a, 'norm> WordFactCollector<'out, 'a, 'norm> {
             ConditionalExpr::Binary(_)
             | ConditionalExpr::Unary(_)
             | ConditionalExpr::Pattern(_)
-            | ConditionalExpr::VarRef(_) => {
+            | ConditionalExpr::VarRef(_)
+            | ConditionalExpr::Module(_) => {
                 self.collect_conditional_arithmetic_context_words(expression);
             }
         }

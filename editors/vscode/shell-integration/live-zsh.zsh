@@ -111,6 +111,7 @@ if [[ -n ${SHUCKED_LIVE_HELPER-} && -n ${SHUCKED_LIVE_DIRECTORY-} && -z ${__shuc
   if [[ -n $__shucked_live_signal ]]; then
     # The helper reads its stdin from a pipe only this shell writes to, so it
     # sees end-of-file the moment the shell exits; it also watches its parent.
-    exec {__shucked_live_helper_fd}> >(ELECTRON_RUN_AS_NODE=1 "$SHUCKED_NODE" "$SHUCKED_LIVE_HELPER" zsh "$$" "$__shucked_live_signal" >/dev/null 2>&1)
+    # A TRAPUSR1/TRAPUSR2 function makes zsh fork instead of exec here, so exec explicitly to stay the shell's child.
+    exec {__shucked_live_helper_fd}> >(ELECTRON_RUN_AS_NODE=1 exec "$SHUCKED_NODE" "$SHUCKED_LIVE_HELPER" zsh "$$" "$__shucked_live_signal" >/dev/null 2>&1)
   fi
 fi

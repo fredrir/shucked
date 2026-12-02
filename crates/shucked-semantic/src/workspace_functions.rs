@@ -116,6 +116,8 @@ enum Event {
     Isolated(Vec<Event>),
     Clear(Vec<String>),
     Unknown,
+    /// A dynamic command name that may only run an already visible function.
+    DynamicCall,
     Return,
     Exit,
 }
@@ -287,10 +289,14 @@ impl Projection<'_> {
                         enclosing,
                         shell,
                     });
-                    if (name == "eval" && fact.namespace != CommandNamespace::External)
-                        || (shell && name.is_empty())
-                    {
+                    if name == "eval" && fact.namespace != CommandNamespace::External {
                         events.push(Event::Unknown);
+                    } else if shell && name.is_empty() {
+                        // Without operands a single-field name cannot reach `eval` or `source`.
+                        events.push(match fact.effective_words.as_slice() {
+                            [word] if word.single_field => Event::DynamicCall,
+                            _ => Event::Unknown,
+                        });
                     } else if fact.namespace != CommandNamespace::External
                         && (name == "unfunction" || name == "unset")
                     {
@@ -824,6 +830,16 @@ impl Evaluator<'_> {
                     }
                 }
                 Event::Unknown => env.invalidate(),
+                Event::DynamicCall => {
+                    if env.unknown
+                        || env
+                            .bindings
+                            .values()
+                            .any(|binding| !binding.definitions.is_empty())
+                    {
+                        env.invalidate();
+                    }
+                }
                 Event::Return => {
                     merge(&mut flow.returned, env);
                     continue;

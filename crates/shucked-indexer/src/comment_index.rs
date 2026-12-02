@@ -1,10 +1,10 @@
 use std::ops::Range;
 
 use shucked_ast::{
-    ArrayElem, Assignment, AssignmentValue, BuiltinCommand, Command, Comment, CompoundCommand,
-    ConditionalExpr, DeclOperand, File, HeredocBody, HeredocBodyPart, HeredocBodyPartNode, Pattern,
-    PatternPart, Redirect, Stmt, StmtSeq, TextRange, TextSize, Word, WordPart, WordPartNode,
-    ZshGlobSegment,
+    ArrayElem, Assignment, AssignmentValue, BraceGroupCommand, BuiltinCommand, Command, Comment,
+    CompoundCommand, ConditionalExpr, DeclOperand, File, HeredocBody, HeredocBodyPart,
+    HeredocBodyPartNode, Pattern, PatternPart, Redirect, Stmt, StmtSeq, SubshellCommand, TextRange,
+    TextSize, Word, WordPart, WordPartNode, ZshGlobSegment,
 };
 
 use crate::LineIndex;
@@ -170,6 +170,7 @@ fn collect_stmt_seq_comments(sequence: &StmtSeq, comments: &mut Vec<Comment>) {
 
 fn collect_stmt_comments(stmt: &Stmt, comments: &mut Vec<Comment>) {
     comments.extend(stmt.leading_comments.iter().copied());
+    comments.extend(stmt.interior_comments.iter().copied());
     if let Some(comment) = stmt.inline_comment {
         comments.push(comment);
     }
@@ -288,7 +289,8 @@ fn collect_compound_comments(command: &CompoundCommand, comments: &mut Vec<Comme
             }
             collect_stmt_seq_comments(&command.body, comments);
         }
-        CompoundCommand::Subshell(body) | CompoundCommand::BraceGroup(body) => {
+        CompoundCommand::Subshell(SubshellCommand { body, .. })
+        | CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) => {
             collect_stmt_seq_comments(body, comments);
         }
         CompoundCommand::Always(command) => {
@@ -408,6 +410,12 @@ fn collect_conditional_expr_comments(expression: &ConditionalExpr, comments: &mu
             collect_word_comments(word, comments);
         }
         ConditionalExpr::Pattern(pattern) => collect_pattern_comments(pattern, comments),
+        ConditionalExpr::Module(expression) => {
+            collect_word_comments(&expression.name, comments);
+            for operand in &expression.operands {
+                collect_word_comments(operand, comments);
+            }
+        }
         ConditionalExpr::VarRef(reference) => {
             if let Some(subscript) = &reference.subscript
                 && let Some(expression) = &subscript.arithmetic_ast

@@ -12,13 +12,20 @@ impl<'a> Parser<'a> {
             CompoundCommand::Until(command) => command.span,
             CompoundCommand::Case(command) => command.span,
             CompoundCommand::Select(command) => command.span,
-            CompoundCommand::Subshell(body) | CompoundCommand::BraceGroup(body) => body.span,
+            CompoundCommand::Subshell(command) => command.span,
+            CompoundCommand::BraceGroup(command) => command.span,
             CompoundCommand::Arithmetic(command) => command.span,
             CompoundCommand::Time(command) => command.span,
             CompoundCommand::Conditional(command) => command.span,
             CompoundCommand::Coproc(command) => command.span,
             CompoundCommand::Always(command) => command.span,
         }
+    }
+
+    pub(super) fn span_with_redirects(span: Span, redirects: &[Redirect]) -> Span {
+        redirects
+            .iter()
+            .fold(span, |span, redirect| span.merge(redirect.span))
     }
 
     pub(super) fn stmt_seq_with_span(span: Span, stmts: Vec<Stmt>) -> StmtSeq {
@@ -34,6 +41,7 @@ impl<'a> Parser<'a> {
         let span = left.span.merge(right.span);
         Stmt {
             leading_comments: Vec::new(),
+            interior_comments: Vec::new(),
             command: AstCommand::Binary(BinaryCommand {
                 left: Box::new(left),
                 op,
@@ -117,6 +125,7 @@ impl<'a> Parser<'a> {
         match command {
             Command::Simple(command) => Stmt {
                 leading_comments: Vec::new(),
+                interior_comments: Vec::new(),
                 command: AstCommand::Simple(AstSimpleCommand {
                     name: command.name,
                     args: command.args.into_vec(),
@@ -135,6 +144,7 @@ impl<'a> Parser<'a> {
                 let (command, redirects, span) = Self::lower_builtin_command(command);
                 Stmt {
                     leading_comments: Vec::new(),
+                    interior_comments: Vec::new(),
                     command: AstCommand::Builtin(command),
                     negated: false,
                     redirects: redirects.into_boxed_slice(),
@@ -148,6 +158,7 @@ impl<'a> Parser<'a> {
                 let command = *command;
                 Stmt {
                     leading_comments: Vec::new(),
+                    interior_comments: Vec::new(),
                     command: AstCommand::Decl(AstDeclClause {
                         variant: command.variant,
                         variant_span: command.variant_span,
@@ -164,9 +175,10 @@ impl<'a> Parser<'a> {
                 }
             }
             Command::Compound(compound, redirects) => {
-                let span = Self::compound_span(&compound);
+                let span = Self::span_with_redirects(Self::compound_span(&compound), &redirects);
                 Stmt {
                     leading_comments: Vec::new(),
+                    interior_comments: Vec::new(),
                     command: AstCommand::Compound(*compound),
                     negated: false,
                     redirects: redirects.into_boxed_slice(),
@@ -178,6 +190,7 @@ impl<'a> Parser<'a> {
             }
             Command::Function(function) => Stmt {
                 leading_comments: Vec::new(),
+                interior_comments: Vec::new(),
                 span: function.span,
                 command: AstCommand::Function(function),
                 negated: false,
@@ -188,7 +201,8 @@ impl<'a> Parser<'a> {
             },
             Command::AnonymousFunction(function, redirects) => Stmt {
                 leading_comments: Vec::new(),
-                span: function.span,
+                interior_comments: Vec::new(),
+                span: Self::span_with_redirects(function.span, &redirects),
                 command: AstCommand::AnonymousFunction(function),
                 negated: false,
                 redirects: redirects.into_boxed_slice(),

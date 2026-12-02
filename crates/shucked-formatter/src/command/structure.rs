@@ -2,8 +2,13 @@ use super::*;
 
 pub(crate) fn command_group_commands(command: &Command) -> Option<(&StmtSeq, char)> {
     match command {
-        Command::Compound(CompoundCommand::BraceGroup(commands)) => Some((commands, '{')),
-        Command::Compound(CompoundCommand::Subshell(commands)) => Some((commands, '(')),
+        Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+            body: commands,
+            ..
+        })) => Some((commands, '{')),
+        Command::Compound(CompoundCommand::Subshell(SubshellCommand {
+            body: commands, ..
+        })) => Some((commands, '(')),
         _ => None,
     }
 }
@@ -13,9 +18,11 @@ pub(crate) fn branch_open_keyword_start(
     source: &str,
     keyword: &str,
 ) -> Option<usize> {
-    let first = sequence.first()?;
-    SourceView::new(source)
-        .last_uncommented_shell_keyword_before(stmt_span(first).start.offset(), keyword)
+    let body_start = sequence
+        .first()
+        .map_or(sequence.span.start, |first| stmt_span(first).start)
+        .offset();
+    SourceView::new(source).last_uncommented_shell_keyword_before(body_start, keyword)
 }
 
 pub(crate) fn if_next_branch_region_with_body_end(

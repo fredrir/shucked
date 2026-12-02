@@ -569,6 +569,179 @@ impl RawLineQuoteState {
     }
 }
 
+/// For each line after the first, whether it starts inside quoted text, where indentation is content.
+pub(crate) fn rendered_lines_starting_inside_quotes(text: &str) -> Vec<bool> {
+    #[derive(Clone, Copy)]
+    enum Context {
+        Double,
+        Substitution(usize),
+        Backtick,
+    }
+
+    let bytes = text.as_bytes();
+    let mut stack = Vec::new();
+    let mut single = false;
+    let mut escaped = false;
+    let mut comment = false;
+    let mut word_start = true;
+    let mut pending_heredocs = Vec::<(String, bool)>::new();
+    let mut starts = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        index += 1;
+        if byte == b'\n' {
+            let starts_quoted = single || matches!(stack.last(), Some(Context::Double));
+            if pending_heredocs.is_empty() {
+                starts.push(starts_quoted);
+            } else {
+                // Heredoc bodies and delimiters keep their own handling; only the line after them resumes the quote state.
+                starts.push(false);
+                index = skip_rendered_heredoc_bodies(
+                    text,
+                    index,
+                    &std::mem::take(&mut pending_heredocs),
+                    &mut starts,
+                    starts_quoted,
+                );
+            }
+            escaped = false;
+            comment = false;
+            word_start = true;
+            continue;
+        }
+        if comment {
+            continue;
+        }
+        if single {
+            single = byte != b'\'';
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            word_start = false;
+            continue;
+        }
+        let in_double = matches!(stack.last(), Some(Context::Double));
+        match byte {
+            b'\\' => escaped = true,
+            b'"' if in_double => {
+                stack.pop();
+            }
+            b'"' => stack.push(Context::Double),
+            b'\'' if !in_double => single = true,
+            b'`' if matches!(stack.last(), Some(Context::Backtick)) => {
+                stack.pop();
+            }
+            b'`' => stack.push(Context::Backtick),
+            b'$' if bytes.get(index) == Some(&b'(') => {
+                stack.push(Context::Substitution(0));
+                index += 1;
+            }
+            b'(' if !in_double => {
+                if let Some(Context::Substitution(depth)) = stack.last_mut() {
+                    *depth += 1;
+                }
+            }
+            b')' if !in_double => match stack.last_mut() {
+                Some(Context::Substitution(0)) => {
+                    stack.pop();
+                }
+                Some(Context::Substitution(depth)) => *depth -= 1,
+                _ => {}
+            },
+            b'#' if !in_double && word_start => comment = true,
+            b'<' if !in_double && bytes.get(index) == Some(&b'<') => {
+                index += 1;
+                if bytes.get(index) == Some(&b'<') {
+                    index += 1;
+                } else if let Some((delimiter, strip_tabs, end)) =
+                    rendered_heredoc_delimiter(text, index)
+                {
+                    pending_heredocs.push((delimiter, strip_tabs));
+                    index = end;
+                }
+            }
+            _ => {}
+        }
+        word_start = matches!(byte, b' ' | b'\t' | b';' | b'&' | b'|' | b'(');
+    }
+    starts
+}
+
+fn rendered_heredoc_delimiter(text: &str, start: usize) -> Option<(String, bool, usize)> {
+    let rest = text.get(start..)?;
+    let (strip_tabs, rest) = match rest.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    let word = rest.trim_start_matches([' ', '\t']);
+    let mut delimiter = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut consumed = 0;
+    for ch in word.chars() {
+        if let Some(open) = quote {
+            consumed += ch.len_utf8();
+            if ch == open {
+                quote = None;
+            } else {
+                delimiter.push(ch);
+            }
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            delimiter.push(ch);
+        } else if ch == '\\' {
+            escaped = true;
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '<' | '>' | '(' | ')') {
+            break;
+        } else {
+            delimiter.push(ch);
+        }
+        consumed += ch.len_utf8();
+    }
+    let end = text.len() - word.len() + consumed;
+    (!delimiter.is_empty()).then_some((delimiter, strip_tabs, end))
+}
+
+fn skip_rendered_heredoc_bodies(
+    text: &str,
+    mut index: usize,
+    heredocs: &[(String, bool)],
+    starts: &mut Vec<bool>,
+    resumed_quote: bool,
+) -> usize {
+    for (position, (delimiter, strip_tabs)) in heredocs.iter().enumerate() {
+        let last = position + 1 == heredocs.len();
+        while index < text.len() {
+            let line_end = text[index..]
+                .find('\n')
+                .map_or(text.len(), |offset| index + offset);
+            let line = text[index..line_end].trim_end_matches('\r');
+            let line = if *strip_tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line
+            };
+            let closes = line == delimiter;
+            if line_end == text.len() {
+                return text.len();
+            }
+            index = line_end + 1;
+            if closes {
+                starts.push(last && resumed_quote);
+                break;
+            }
+            starts.push(false);
+        }
+    }
+    index
+}
+
 pub(crate) fn command_substitution_pipeline_stage_continuation(
     line: &str,
     was_pipeline_stage: bool,

@@ -9,6 +9,10 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WrapperKind {
     Noglob,
+    /// zsh `nocorrect`, which only disables interactive spelling correction.
+    Nocorrect,
+    /// zsh `-`, which runs the command with a `-` prefixed to its `argv[0]`.
+    Dash,
     Command,
     Builtin,
     Exec,
@@ -84,9 +88,25 @@ impl<'a> NormalizedCommand<'a> {
     }
 }
 
+/// Shell whose precommand modifiers apply when resolving a command name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CommandDialect {
+    #[default]
+    Common,
+    Zsh,
+}
+
 pub fn normalize_command<'a>(command: &'a Command, source: &'a str) -> NormalizedCommand<'a> {
+    normalize_command_in(command, source, CommandDialect::Common)
+}
+
+pub fn normalize_command_in<'a>(
+    command: &'a Command,
+    source: &'a str,
+    dialect: CommandDialect,
+) -> NormalizedCommand<'a> {
     match command {
-        Command::Simple(command) => normalize_simple_command(command, source),
+        Command::Simple(command) => normalize_simple_command(command, source, dialect),
         Command::Decl(command) => normalize_decl_command(command, source),
         Command::Builtin(command) => NormalizedCommand {
             literal_name: Some(Cow::Borrowed(builtin_name(command))),
@@ -107,11 +127,12 @@ pub fn normalize_command<'a>(command: &'a Command, source: &'a str) -> Normalize
 fn normalize_simple_command<'a>(
     command: &'a SimpleCommand,
     source: &'a str,
+    dialect: CommandDialect,
 ) -> NormalizedCommand<'a> {
     let words = std::iter::once(&command.name)
         .chain(command.args.iter())
         .collect::<Vec<_>>();
-    let Some(normalized) = normalize_command_words_owned(words, source) else {
+    let Some(normalized) = normalize_command_words_owned_in(words, source, dialect) else {
         unreachable!("simple commands always have a name");
     };
     normalized
@@ -130,7 +151,7 @@ pub fn normalize_command_words<'a>(
     words: &[&'a Word],
     source: &'a str,
 ) -> Option<NormalizedCommand<'a>> {
-    let scan = normalize_command_words_scan(words, source)?;
+    let scan = normalize_command_words_scan(words, source, CommandDialect::Common)?;
     let body_words = scan
         .body_start
         .map_or_else(Vec::new, |start| words[start..].to_vec());
@@ -140,10 +161,18 @@ pub fn normalize_command_words<'a>(
 /// Like [`normalize_command_words`], but reuses the caller's vector for the
 /// normalized body words instead of copying it.
 pub fn normalize_command_words_owned<'a>(
-    mut words: Vec<&'a Word>,
+    words: Vec<&'a Word>,
     source: &'a str,
 ) -> Option<NormalizedCommand<'a>> {
-    let scan = normalize_command_words_scan(&words, source)?;
+    normalize_command_words_owned_in(words, source, CommandDialect::Common)
+}
+
+pub fn normalize_command_words_owned_in<'a>(
+    mut words: Vec<&'a Word>,
+    source: &'a str,
+    dialect: CommandDialect,
+) -> Option<NormalizedCommand<'a>> {
+    let scan = normalize_command_words_scan(&words, source, dialect)?;
     let body_words = match scan.body_start {
         Some(start) => {
             words.drain(..start);
@@ -172,6 +201,7 @@ fn finish_normalized_command<'a>(
 fn normalize_command_words_scan<'a>(
     words: &[&'a Word],
     source: &'a str,
+    dialect: CommandDialect,
 ) -> Option<NormalizedWordScan<'a>> {
     let first_word = words.first().copied()?;
     let literal_name = static_command_name_text(first_word, source);
@@ -184,7 +214,7 @@ fn normalize_command_words_scan<'a>(
 
     while let Some(current_name) = effective_name.as_deref() {
         let Some(resolution) =
-            resolve_command_resolution(words, current_index, current_name, source)
+            resolve_command_resolution(words, current_index, current_name, source, dialect)
         else {
             break;
         };
@@ -216,7 +246,10 @@ fn normalize_command_words_scan<'a>(
                 body_start = effective_name.as_ref().map(|_| target_index);
                 current_index = target_index;
 
-                if effective_name.is_none() {
+                // zsh only reads `nocorrect` as a modifier at the very start of a command.
+                if effective_name.is_none()
+                    || kind == WrapperKind::Dash && effective_name.as_deref() == Some("nocorrect")
+                {
                     break;
                 }
             }
@@ -327,9 +360,8 @@ fn compound_span(command: &CompoundCommand) -> Span {
         CompoundCommand::Until(command) => command.span,
         CompoundCommand::Case(command) => command.span,
         CompoundCommand::Select(command) => command.span,
-        CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
-            commands.span
-        }
+        CompoundCommand::Subshell(command) => command.span,
+        CompoundCommand::BraceGroup(command) => command.span,
         CompoundCommand::Arithmetic(command) => command.span,
         CompoundCommand::Time(command) => command.span,
         CompoundCommand::Conditional(command) => command.span,
@@ -354,9 +386,14 @@ fn resolve_command_resolution(
     current_index: usize,
     current_name: &str,
     source: &str,
+    dialect: CommandDialect,
 ) -> Option<CommandResolution> {
     match current_name {
-        "noglob" | "command" | "builtin" | "exec" => Some(resolve_shared_wrapper(
+        "-" if dialect == CommandDialect::Zsh => Some(CommandResolution::Wrapper {
+            kind: WrapperKind::Dash,
+            target_index: words.get(current_index + 1).map(|_| current_index + 1),
+        }),
+        "noglob" | "nocorrect" | "command" | "builtin" | "exec" => Some(resolve_shared_wrapper(
             words,
             current_index,
             current_name,
@@ -392,6 +429,7 @@ fn resolve_shared_wrapper(
 ) -> CommandResolution {
     let kind = match current_name {
         "noglob" => WrapperKind::Noglob,
+        "nocorrect" => WrapperKind::Nocorrect,
         "command" => WrapperKind::Command,
         "builtin" => WrapperKind::Builtin,
         "exec" => WrapperKind::Exec,

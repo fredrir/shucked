@@ -1,5 +1,5 @@
 use super::*;
-use shucked_ast::{Command, CompoundCommand, Position, Span};
+use shucked_ast::{BraceGroupCommand, Command, CompoundCommand, Position, Span};
 use shucked_indexer::Indexer;
 use shucked_parser::parser::{Parser, ShellDialect};
 use std::fs;
@@ -84,7 +84,7 @@ build() { :; }
     assert_eq!(symbols[2].range.slice(source), "REF=target");
     assert_eq!(symbols[3].kind, EditorSymbolKind::Function);
     assert_eq!(symbols[3].selection_span.slice(source), "build");
-    assert_eq!(symbols[3].range.slice(source), "build() { :; }\n");
+    assert_eq!(symbols[3].range.slice(source), "build() { :; }");
 }
 
 #[test]
@@ -218,10 +218,7 @@ build
         .expect("function call should have hover");
     assert_eq!(hover.symbol.name.as_str(), "build");
     assert_eq!(hover.symbol.kind, EditorSymbolKind::Function);
-    assert_eq!(
-        hover.symbol.definition_span.slice(source),
-        "build() { :; }\n"
-    );
+    assert_eq!(hover.symbol.definition_span.slice(source), "build() { :; }");
     assert_eq!(hover.target_span, call);
     assert_eq!(hover.function_call_count, Some(1));
 }
@@ -360,7 +357,7 @@ build
             .iter()
             .map(|span| span.slice(source))
             .collect::<Vec<_>>(),
-        ["build() { :; }\n"]
+        ["build() { :; }"]
     );
     assert_eq!(
         query
@@ -1323,6 +1320,22 @@ fn zsh_nested_expansion_subscript_references_are_source_anchored() {
 }
 
 #[test]
+fn chained_subscripts_reference_the_array_and_every_subscript_variable() {
+    let source = "a=(x y)\ni=1\nj=2\nk=1\nprint ${a[$i][$j]} ${a[1][k]}\n";
+    for dialect in [ShellDialect::Zsh, ShellDialect::Bash] {
+        let model = model_with_profile(source, ShellProfile::native(dialect));
+        let mut names = model
+            .references()
+            .iter()
+            .filter(|reference| reference.span.start.line() == 5)
+            .map(|reference| reference.name.as_str())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["a", "a", "i", "j", "k"], "{dialect:?}");
+    }
+}
+
+#[test]
 fn zsh_nested_expansion_assoc_subscript_key_is_not_a_reference() {
     let source =
         "typeset -A begin\nlocal -a line names\nprint ${${line[${begin[NAMES]},2]}%% *} $names\n";
@@ -1552,6 +1565,9 @@ done
 for 1 2 3; do
   print -r -- \"$1|$2|$3\"
 done
+foreach left right (a b c d)
+  print -r -- \"$left/$right\"
+end
 ";
     let model = model_with_dialect(source, ShellDialect::Zsh);
 
@@ -1574,10 +1590,12 @@ done
             ("1".to_owned(), "1".to_owned()),
             ("2".to_owned(), "2".to_owned()),
             ("3".to_owned(), "3".to_owned()),
+            ("left".to_owned(), "left".to_owned()),
+            ("right".to_owned(), "right".to_owned()),
         ]
     );
 
-    for name in ["key", "value", "1", "2", "3"] {
+    for name in ["key", "value", "1", "2", "3", "left", "right"] {
         let reference = model
             .references()
             .iter()
@@ -3082,6 +3100,19 @@ f() { echo again; }
 }
 
 #[test]
+fn precise_overwritten_functions_count_calls_inside_subshells_and_pipelines() {
+    for call in ["(f)", "(true; f)", "( (f) )", "true | f"] {
+        let source = format!("f() {{ echo hi; }}\n{call}\nf() {{ echo again; }}\n");
+        let model = model(&source);
+        let analysis = model.analysis();
+        let overwritten = analysis.overwritten_functions();
+
+        assert_eq!(overwritten.len(), 1, "{call}");
+        assert!(overwritten[0].first_called, "{call}");
+    }
+}
+
+#[test]
 fn precise_overwritten_functions_count_nested_calls_from_invoked_wrappers() {
     let source = "\
 run_case() {
@@ -4055,7 +4086,9 @@ echo ok
     let indexer = Indexer::new(source, &output);
     let model = SemanticModel::build(&output.file, source, &indexer);
 
-    let Command::Compound(CompoundCommand::BraceGroup(commands)) = &output.file.body[0].command
+    let Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+        body: commands, ..
+    })) = &output.file.body[0].command
     else {
         panic!("expected brace group");
     };
@@ -7867,7 +7900,7 @@ main() {
         .collect::<Vec<_>>();
 
     assert!(
-        unreachable.contains(&"printf '%s\\n' never\n".to_owned()),
+        unreachable.contains(&"printf '%s\\n' never".to_owned()),
         "unreachable spans: {unreachable:?}"
     );
 }
@@ -8332,6 +8365,47 @@ printf '%s\\n' \"${path[1]}\" \"${options[xtrace]}\" \"${pipestatus[1]}\" \"${ma
 }
 
 #[test]
+fn zsh_set_and_length_prefixes_reference_the_real_name() {
+    let source = "\
+#!/bin/zsh
+foo=1
+items=(a b)
+if (( $+foo && ${+foo} && $#items && $#items[1] )); then
+  :
+fi
+";
+    let model = model_with_dialect(source, ShellDialect::Zsh);
+    let resolved = model
+        .references()
+        .iter()
+        .filter_map(|reference| {
+            let binding = model.resolved_binding(reference.id)?;
+            Some((
+                reference.name.to_string(),
+                reference.name_span.slice(source),
+                binding.span.slice(source),
+            ))
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        resolved,
+        vec![
+            ("foo".into(), "foo", "foo"),
+            ("foo".into(), "foo", "foo"),
+            ("items".into(), "items", "items"),
+            ("items".into(), "items", "items"),
+        ]
+    );
+    assert!(unresolved_names(&model).is_empty());
+    assert!(uninitialized_names(&model).is_empty());
+
+    let indirect = "#!/bin/zsh\nif (( ${(P)+hook} )); then :; fi\n";
+    let model = model_with_dialect(indirect, ShellDialect::Zsh);
+    assert_eq!(uninitialized_names(&model), vec!["hook".to_string()]);
+}
+
+#[test]
 fn zsh_existence_tests_do_not_register_fake_variable_reads() {
     let source = "\
 #!/bin/zsh
@@ -8369,8 +8443,10 @@ fi
     assert_eq!(
         unresolved_details,
         vec![
+            ("ZINIT_CNORM".into(), "$+ZINIT_CNORM"),
             ("cmd".into(), "$cmd"),
             ("fn".into(), "$fn"),
+            ("arr".into(), "$+arr[i+1]"),
             ("i".into(), "i")
         ]
     );
@@ -8383,11 +8459,9 @@ fi
             "zdot_warn",
             "functions",
             "+ZINIT_CNORM",
-            "ZINIT_CNORM",
             "+cmd",
             "+fn",
             "+arr",
-            "arr",
         ],
         &unresolved,
     );

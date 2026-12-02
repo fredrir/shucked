@@ -1398,9 +1398,10 @@ pub(crate) fn first_getopts_case_match_in_command(
         {
             Some(build_getopts_case_match(command, source))
         }
-        Command::Compound(CompoundCommand::BraceGroup(commands)) => {
-            first_getopts_case_match_in_commands(commands, target_name, source)
-        }
+        Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+            body: commands,
+            ..
+        })) => first_getopts_case_match_in_commands(commands, target_name, source),
         // Helper definitions are not part of the executable getopts dispatch path.
         Command::Function(_) | Command::AnonymousFunction(_) => None,
         Command::Compound(_) | Command::Simple(_) | Command::Builtin(_) | Command::Decl(_) => None,
@@ -1434,55 +1435,12 @@ pub(crate) fn build_getopts_case_match(command: &CaseCommand, source: &str) -> G
         )
         .collect::<Vec<_>>();
     GetoptsCaseMatch {
-        case_span: trim_trailing_case_span(command.span, source),
+        case_span: command.span,
         handled_case_labels: labels,
         invalid_case_pattern_spans,
         has_fallback_pattern,
         has_unknown_coverage,
     }
-}
-
-pub(crate) fn trim_trailing_case_span(span: Span, source: &str) -> Span {
-    let text = span.slice(source);
-    let mut line_start = 0;
-    let mut last_code_end = 0;
-
-    for line in text.split_inclusive('\n') {
-        let line_end = line_start + line.len();
-        let line_without_newline = line.trim_end_matches(['\r', '\n']);
-        let line_without_comment =
-            trim_case_line_comment(line_without_newline).trim_end_matches([' ', '\t']);
-
-        if !line_without_comment
-            .trim_start_matches([' ', '\t'])
-            .is_empty()
-        {
-            last_code_end = line_start + line_without_comment.len();
-        }
-
-        line_start = line_end;
-    }
-
-    if last_code_end == 0 {
-        return span;
-    }
-
-    Span::from_positions(span.start, span.start.advanced_by(&text[..last_code_end]))
-}
-
-pub(crate) fn trim_case_line_comment(line: &str) -> &str {
-    for (index, ch) in line.char_indices() {
-        if ch == '#'
-            && line[..index]
-                .chars()
-                .next_back()
-                .is_none_or(char::is_whitespace)
-        {
-            return &line[..index];
-        }
-    }
-
-    line
 }
 
 pub(crate) enum GetoptsCasePatternKind {

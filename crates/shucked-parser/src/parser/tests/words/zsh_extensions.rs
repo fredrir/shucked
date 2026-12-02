@@ -10,7 +10,7 @@ fn test_zsh_function_keyword_allows_empty_compact_brace_body() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -89,9 +89,20 @@ fn test_zsh_unbraced_array_access_inside_double_quotes_stays_nested() {
     assert_eq!(word.render_syntax(source), "\"$termcap[ku]\"");
 }
 
+fn expect_zsh_set_test(word: &Word) -> &VarRef {
+    let ParameterExpansionSyntax::Zsh(syntax) = &expect_parameter(word).syntax else {
+        panic!("expected zsh parameter syntax");
+    };
+    assert!(syntax.is_set_test());
+    let ZshExpansionTarget::Reference(reference) = &syntax.target else {
+        panic!("expected set-test reference target");
+    };
+    reference
+}
+
 #[test]
-fn test_zsh_unbraced_parameter_set_probe_array_access_parses_as_array_access() {
-    let input = "print -r -- $+ice[extract]\n";
+fn test_zsh_unbraced_parameter_set_probe_targets_the_real_name() {
+    let input = "print -r -- $+ice[extract] ${+ice[extract]} $+ZINIT\n";
     let script = Parser::with_dialect(input, ShellDialect::Zsh)
         .parse()
         .unwrap()
@@ -100,14 +111,18 @@ fn test_zsh_unbraced_parameter_set_probe_array_access_parses_as_array_access() {
     let AstCommand::Simple(command) = &script.body[0].command else {
         panic!("expected simple command");
     };
-    let reference = expect_array_access(&command.args[2]);
-    assert_eq!(reference.name.as_str(), "+ice");
-    expect_subscript(reference, input, "extract");
+    for arg in &command.args[2..4] {
+        let reference = expect_zsh_set_test(arg);
+        assert_eq!(reference.name.as_str(), "ice");
+        expect_subscript(reference, input, "extract");
+    }
+    assert_eq!(expect_zsh_set_test(&command.args[4]).name.as_str(), "ZINIT");
     assert_eq!(command.args[2].render_syntax(input), "$+ice[extract]");
+    assert_eq!(command.args[2].render(input), "$+ice[extract]");
 }
 
 #[test]
-fn test_zsh_unbraced_parameter_set_probe_array_access_in_conditionals_stays_nested() {
+fn test_zsh_unbraced_parameter_set_probe_in_conditionals_stays_nested() {
     let source = "[[ $+ice[extract] -ne 0 ]]\n";
     let output = Parser::with_dialect(source, ShellDialect::Zsh)
         .parse()
@@ -125,10 +140,116 @@ fn test_zsh_unbraced_parameter_set_probe_array_access_in_conditionals_stays_nest
     let ConditionalExpr::Word(left) = binary.left.as_ref() else {
         panic!("expected word lhs");
     };
-    let reference = expect_array_access(left);
-    assert_eq!(reference.name.as_str(), "+ice");
+    let reference = expect_zsh_set_test(left);
+    assert_eq!(reference.name.as_str(), "ice");
     expect_subscript(reference, source, "extract");
     assert_eq!(left.render_syntax(source), "$+ice[extract]");
+}
+
+#[test]
+fn test_zsh_unbraced_length_prefix_matches_braced_length() {
+    let input = "print $#argv $#argv[1] $#- $#* $#10 $# $#! $+\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let command = expect_simple(&script.body[0]);
+
+    let mut lengths = Vec::new();
+    for arg in &command.args[..5] {
+        let ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Length { reference }) =
+            &expect_parameter(arg).syntax
+        else {
+            panic!("expected length expansion for {}", arg.span.slice(input));
+        };
+        lengths.push((
+            reference.name.as_str(),
+            reference
+                .subscript
+                .as_ref()
+                .map(|subscript| subscript.text.slice(input)),
+        ));
+        assert_eq!(arg.render(input), arg.span.slice(input));
+    }
+    assert_eq!(
+        lengths,
+        vec![
+            ("argv", None),
+            ("argv", Some("1")),
+            ("-", None),
+            ("*", None),
+            ("10", None),
+        ]
+    );
+
+    assert!(matches!(
+        command.args[5].parts.as_slice(),
+        [WordPartNode { kind: WordPart::Variable(name), .. }] if name.as_str() == "#"
+    ));
+    assert!(matches!(
+        command.args[6].parts.as_slice(),
+        [
+            WordPartNode { kind: WordPart::Variable(name), .. },
+            WordPartNode { kind: WordPart::Literal(_), .. },
+        ] if name.as_str() == "#"
+    ));
+    assert!(matches!(
+        command.args[7].parts.as_slice(),
+        [WordPartNode {
+            kind: WordPart::Literal(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn test_bash_dollar_hash_name_is_count_then_literal() {
+    let input = "echo $#argv $+x $10\n";
+    let script = Parser::new(input).parse().unwrap().file;
+    let command = expect_simple(&script.body[0]);
+
+    assert!(matches!(
+        command.args[0].parts.as_slice(),
+        [
+            WordPartNode { kind: WordPart::Variable(name), .. },
+            WordPartNode { kind: WordPart::Literal(_), .. },
+        ] if name.as_str() == "#"
+    ));
+    assert!(
+        command.args[1]
+            .parts
+            .iter()
+            .all(|part| matches!(part.kind, WordPart::Literal(_)))
+    );
+    assert!(matches!(
+        command.args[2].parts.as_slice(),
+        [
+            WordPartNode { kind: WordPart::Variable(name), .. },
+            WordPartNode { kind: WordPart::Literal(_), .. },
+        ] if name.as_str() == "1"
+    ));
+}
+
+#[test]
+fn test_zsh_ksh_arrays_disables_unbraced_subscripts_and_long_positionals() {
+    let input = "setopt ksh_arrays\nprint $a[1] $#a[1] $+a[1] $10\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let command = expect_simple(&script.body[1]);
+
+    let first_parts = command
+        .args
+        .iter()
+        .map(|arg| {
+            arg.parts
+                .first()
+                .map(|part| part.span.slice(input))
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(first_parts, vec!["$a", "$#a", "$+a", "$1"]);
 }
 
 #[test]
@@ -883,7 +1004,7 @@ fn test_zsh_repeat_do_done_preserves_structure_and_spans() {
     assert_eq!(command.span.slice(source), "repeat 3; do echo hi; done");
     assert_eq!(command.count.span.slice(source), "3");
     assert_eq!(command.body.len(), 1);
-    assert_eq!(command.body.span.slice(source), "echo hi; ");
+    assert_eq!(command.body.span.slice(source), "echo hi");
 
     match command.syntax {
         RepeatSyntax::DoDone { do_span, done_span } => {
@@ -911,7 +1032,7 @@ fn test_zsh_repeat_direct_preserves_structure_and_spans() {
     };
 
     assert!(redirects.is_empty());
-    assert_eq!(command.span.slice(source), source);
+    assert_eq!(command.span.slice(source), "repeat 3 echo test");
     assert_eq!(command.count.span.slice(source), "3");
     assert_eq!(command.body.len(), 1);
 
@@ -941,7 +1062,7 @@ fn test_zsh_repeat_brace_preserves_structure_and_spans() {
     assert_eq!(command.span.slice(source), "repeat 3 { echo hi; }");
     assert_eq!(command.count.span.slice(source), "3");
     assert_eq!(command.body.len(), 1);
-    assert_eq!(command.body.span.slice(source), "echo hi; ");
+    assert_eq!(command.body.span.slice(source), "echo hi");
 
     match command.syntax {
         RepeatSyntax::Brace {
@@ -973,8 +1094,8 @@ fn test_zsh_foreach_paren_brace_preserves_structure_and_spans() {
 
     assert!(redirects.is_empty());
     assert_eq!(command.span.slice(source), "foreach x (a b c) { echo $x; }");
-    assert_eq!(command.variable.as_str(), "x");
-    assert_eq!(command.variable_span.slice(source), "x");
+    assert_eq!(command.targets[0].name.as_ref().unwrap().as_str(), "x");
+    assert_eq!(command.targets[0].span.slice(source), "x");
     assert_eq!(
         command
             .words
@@ -984,7 +1105,7 @@ fn test_zsh_foreach_paren_brace_preserves_structure_and_spans() {
         vec!["a", "b", "c"]
     );
     assert_eq!(command.body.len(), 1);
-    assert_eq!(command.body.span.slice(source), "echo $x; ");
+    assert_eq!(command.body.span.slice(source), "echo $x");
 
     match command.syntax {
         ForeachSyntax::ParenBrace {
@@ -998,7 +1119,7 @@ fn test_zsh_foreach_paren_brace_preserves_structure_and_spans() {
             assert_eq!(left_brace_span.slice(source), "{");
             assert_eq!(right_brace_span.slice(source), "}");
         }
-        ForeachSyntax::InDoDone { .. } => panic!("expected paren/brace foreach syntax"),
+        other => panic!("expected paren/brace foreach syntax, got {other:?}"),
     }
 
     let body_command = expect_simple(&command.body[0]);
@@ -1022,8 +1143,8 @@ fn test_zsh_foreach_in_do_done_preserves_structure_and_spans() {
         command.span.slice(source),
         "foreach x in a b c; do echo $x; done"
     );
-    assert_eq!(command.variable.as_str(), "x");
-    assert_eq!(command.variable_span.slice(source), "x");
+    assert_eq!(command.targets[0].name.as_ref().unwrap().as_str(), "x");
+    assert_eq!(command.targets[0].span.slice(source), "x");
     assert_eq!(
         command
             .words
@@ -1033,7 +1154,7 @@ fn test_zsh_foreach_in_do_done_preserves_structure_and_spans() {
         vec!["a", "b", "c"]
     );
     assert_eq!(command.body.len(), 1);
-    assert_eq!(command.body.span.slice(source), "echo $x; ");
+    assert_eq!(command.body.span.slice(source), "echo $x");
 
     match command.syntax {
         ForeachSyntax::InDoDone {
@@ -1045,12 +1166,116 @@ fn test_zsh_foreach_in_do_done_preserves_structure_and_spans() {
             assert_eq!(do_span.slice(source), "do");
             assert_eq!(done_span.slice(source), "done");
         }
-        ForeachSyntax::ParenBrace { .. } => panic!("expected in/do/done foreach syntax"),
+        other => panic!("expected in/do/done foreach syntax, got {other:?}"),
     }
 
     let body_command = expect_simple(&command.body[0]);
     assert_eq!(body_command.name.render(source), "echo");
     assert_eq!(body_command.args[0].render(source), "$x");
+}
+
+fn parse_zsh_foreach(source: &str) -> ForeachCommand {
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    let (compound, _) = expect_compound(&output.file.body[0]);
+    let AstCompoundCommand::Foreach(command) = compound else {
+        panic!("expected foreach command for {source:?}");
+    };
+    command.as_ref().clone()
+}
+
+#[test]
+fn test_zsh_foreach_paren_list_accepts_do_done_body() {
+    for source in [
+        "foreach c (a b); do echo $c; done\n",
+        "foreach c (a b)\ndo echo $c; done\n",
+        "foreach c (a b) do echo $c; done\n",
+        "foreach c (a b) ; ; do echo $c; done\n",
+    ] {
+        let command = parse_zsh_foreach(source);
+        assert_eq!(command.words.len(), 2, "{source:?}");
+        assert_eq!(command.body.len(), 1, "{source:?}");
+        let ForeachSyntax::ParenDoDone {
+            left_paren_span,
+            right_paren_span,
+            do_span,
+            done_span,
+        } = command.syntax
+        else {
+            panic!("expected paren/do/done syntax for {source:?}");
+        };
+        assert_eq!(left_paren_span.slice(source), "(");
+        assert_eq!(right_paren_span.slice(source), ")");
+        assert_eq!(do_span.slice(source), "do");
+        assert_eq!(done_span.slice(source), "done");
+    }
+
+    let source = "foreach c ($(cmd revisions $v)); do completions[(r)$c]=(); done\n";
+    let command = parse_zsh_foreach(source);
+    assert_eq!(command.words[0].span.slice(source), "$(cmd revisions $v)");
+}
+
+#[test]
+fn test_zsh_foreach_accepts_csh_style_list_end_body() {
+    let source =
+        "foreach opt (${=excludes[$long[i]]})\n  excluded=($excluded $opt)\n  # note\nend\n";
+    let command = parse_zsh_foreach(source);
+    assert_eq!(command.body.len(), 1);
+    let ForeachSyntax::ParenEnd { end_span, .. } = command.syntax else {
+        panic!("expected paren/end syntax");
+    };
+    assert_eq!(end_span.slice(source), "end");
+    assert_eq!(command.span.slice(source), source.trim_end());
+
+    for source in [
+        "foreach c (a b) echo $c; end\n",
+        "foreach c (a b); echo $c; echo d; end\n",
+        "foreach c (a b) end\n",
+    ] {
+        let command = parse_zsh_foreach(source);
+        assert!(
+            matches!(command.syntax, ForeachSyntax::ParenEnd { .. }),
+            "{source:?}"
+        );
+    }
+
+    let source = "foreach c in a b; echo $c; end\n";
+    let command = parse_zsh_foreach(source);
+    let ForeachSyntax::InEnd { in_span, end_span } = command.syntax else {
+        panic!("expected in/end syntax");
+    };
+    assert_eq!(in_span.slice(source), "in");
+    assert_eq!(end_span.slice(source), "end");
+
+    let source = "foreach c in a b; { echo $c }\n";
+    let command = parse_zsh_foreach(source);
+    assert!(matches!(command.syntax, ForeachSyntax::InBrace { .. }));
+}
+
+#[test]
+fn test_zsh_end_is_reserved_only_in_zsh() {
+    for source in [
+        "end\n",
+        "foreach c (a b) echo $c\n",
+        "foreach c (a b) { echo $c }; end\n",
+    ] {
+        assert!(
+            Parser::with_dialect(source, ShellDialect::Zsh)
+                .parse()
+                .is_err(),
+            "zsh should reject {source:?}"
+        );
+    }
+
+    let source = "end\n";
+    let output = Parser::with_dialect(source, ShellDialect::Bash)
+        .parse()
+        .unwrap();
+    assert_eq!(
+        expect_simple(&output.file.body[0]).name.render(source),
+        "end"
+    );
 }
 
 #[test]
@@ -1550,18 +1775,27 @@ fn test_parse_zsh_standalone_anonymous_function_invocation_with_nested_replaceme
 }
 
 #[test]
-fn test_zsh_truly_empty_elif_body_is_still_rejected() {
+fn test_zsh_truly_empty_elif_body_is_accepted_but_bash_rejects_it() {
     let source = "\
 if true; then
   print ok
 elif false; then
 fi
 ";
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    let (compound, _) = expect_compound(&output.file.body[0]);
+    let AstCompoundCommand::If(command) = compound else {
+        panic!("expected if command");
+    };
+    assert_eq!(command.elif_branches.len(), 1);
+    assert!(command.elif_branches[0].1.is_empty());
+
     assert!(
-        Parser::with_dialect(source, ShellDialect::Zsh)
+        Parser::with_dialect(source, ShellDialect::Bash)
             .parse()
-            .is_err(),
-        "expected zsh empty elif without comments to stay rejected",
+            .is_err()
     );
 }
 
@@ -1585,7 +1819,7 @@ fn test_zsh_if_condition_brace_group_keeps_closing_brace_out_of_arguments() {
     assert_eq!(condition.op, BinaryOp::And);
 
     let (body_compound, body_redirects) = expect_compound(&condition.right);
-    let AstCompoundCommand::BraceGroup(body) = body_compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = body_compound else {
         panic!("expected brace group on right-hand side of &&");
     };
 
@@ -1640,5 +1874,25 @@ print hidden &!
     assert_eq!(
         output.file.body[2].terminator,
         Some(StmtTerminator::Background(BackgroundOperator::Bang))
+    );
+}
+
+#[test]
+fn test_parse_zsh_foreach_with_several_loop_variables() {
+    let source = "foreach a b (1 2 3 4) { echo $a $b }\n";
+    let command = parse_zsh_foreach(source);
+    assert_eq!(
+        command
+            .targets
+            .iter()
+            .map(|target| target.span.slice(source))
+            .collect::<Vec<_>>(),
+        vec!["a", "b"]
+    );
+    assert_eq!(command.words.len(), 4);
+    assert!(
+        Parser::with_dialect("foreach (1 2)\nend\n", ShellDialect::Zsh)
+            .parse()
+            .is_err()
     );
 }

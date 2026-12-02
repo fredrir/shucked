@@ -3,7 +3,7 @@ use crate::cfg::{CommandId, RecordedCommandKind, RecordedCommandRange, RecordedL
 use crate::{
     Binding, BindingAttributes, BindingId, BindingKind, ReferenceKind, SemanticModel, ShellDialect,
 };
-use shucked_ast::{Name, Position, Span, Word, static_word_text};
+use shucked_ast::{Name, Position, Span, Word, WordPart, static_word_text};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
@@ -165,23 +165,59 @@ pub struct CommandWord {
     pub alias_eligible: bool,
     /// Whether this word was supplied by an alias.
     pub injected: bool,
+    /// Whether expansion always yields exactly one field.
+    pub single_field: bool,
 }
 impl CommandWord {
     pub(crate) fn from_word(word: &Word, source: &str) -> Self {
         let raw = source
             .get(word.span.start.offset()..word.span.end.offset())
             .unwrap_or_default();
+        let text = static_word_text(word, source)
+            .and_then(|_| literal_words(raw, false))
+            .filter(|words| words.len() == 1)
+            .map(|mut words| words.remove(0));
         Self {
-            text: static_word_text(word, source)
-                .and_then(|_| literal_words(raw, false))
-                .filter(|words| words.len() == 1)
-                .map(|mut words| words.remove(0)),
+            single_field: text.is_some() || expands_to_one_field(word, source),
+            text,
             span: word.span,
             alias_eligible: !raw.contains(['\'', '"', '\\', '$', '`']),
             injected: false,
         }
     }
 }
+
+/// Single-quoted text, or double-quoted text whose only expansions are plain
+/// `$name` or `${name}` references. Anything else may split, glob or vanish.
+fn expands_to_one_field(word: &Word, source: &str) -> bool {
+    let [part] = word.parts.as_slice() else {
+        return false;
+    };
+    match &part.kind {
+        WordPart::SingleQuoted { .. } => true,
+        WordPart::DoubleQuoted { parts, .. } => parts.iter().all(|inner| match &inner.kind {
+            WordPart::Literal(_) => true,
+            WordPart::Variable(name) => {
+                plain_scalar_reference(name.as_str(), inner.span.slice(source))
+            }
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+fn plain_scalar_reference(name: &str, text: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && (text.strip_prefix('$') == Some(name)
+            || text
+                .strip_prefix("${")
+                .and_then(|text| text.strip_suffix('}'))
+                == Some(name))
+}
+
 /// Lookup namespace selected by a shell wrapper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CommandNamespace {
@@ -377,6 +413,7 @@ impl SemanticModel {
                                 EnvironmentUncertainty::OpaqueAlias,
                             );
                             site.effective_words[0].text = None;
+                            site.effective_words[0].single_field = false;
                         }
                         break;
                     }
@@ -386,6 +423,7 @@ impl SemanticModel {
                             EnvironmentUncertainty::OpaqueAlias,
                         );
                         site.effective_words[0].text = None;
+                        site.effective_words[0].single_field = false;
                         break;
                     };
                     site.aliases.push(AppliedAlias {
@@ -400,6 +438,7 @@ impl SemanticModel {
                             span,
                             alias_eligible: true,
                             injected: true,
+                            single_field: true,
                         }),
                     );
                     if seen.len() > 32 {

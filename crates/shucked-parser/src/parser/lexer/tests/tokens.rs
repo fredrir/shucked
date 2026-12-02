@@ -44,17 +44,13 @@ fn test_double_left_bracket_requires_separator() {
 
 #[test]
 fn test_redirects() {
-    let mut lexer = Lexer::new("a > b >> c >>| d 2>>| e 2>| f < g << h <<< i &>> j <> k");
+    let mut lexer = Lexer::new("a > b >> c 2>| f < g << h <<< i &>> j <> k");
 
     assert_next_token(&mut lexer, TokenKind::Word, Some("a"));
     assert_next_token(&mut lexer, TokenKind::RedirectOut, None);
     assert_next_token(&mut lexer, TokenKind::Word, Some("b"));
     assert_next_token(&mut lexer, TokenKind::RedirectAppend, None);
     assert_next_token(&mut lexer, TokenKind::Word, Some("c"));
-    assert_next_token(&mut lexer, TokenKind::RedirectAppend, None);
-    assert_next_token(&mut lexer, TokenKind::Word, Some("d"));
-    assert_next_token(&mut lexer, TokenKind::RedirectFdAppend, None);
-    assert_next_token(&mut lexer, TokenKind::Word, Some("e"));
     let token = lexer.next_lexed_token().unwrap();
     assert_eq!(token.kind, TokenKind::Clobber);
     assert_eq!(token.fd_value(), Some(2));
@@ -70,6 +66,19 @@ fn test_redirects() {
     assert_next_token(&mut lexer, TokenKind::Word, Some("j"));
     assert_next_token(&mut lexer, TokenKind::RedirectReadWrite, None);
     assert_next_token(&mut lexer, TokenKind::Word, Some("k"));
+}
+
+#[test]
+fn test_bash_append_is_not_followed_by_a_clobber_bar() {
+    let mut lexer = Lexer::new("a >>| d 2>>| e");
+
+    assert_next_token(&mut lexer, TokenKind::Word, Some("a"));
+    assert_next_token(&mut lexer, TokenKind::RedirectAppend, None);
+    assert_next_token(&mut lexer, TokenKind::Pipe, None);
+    assert_next_token(&mut lexer, TokenKind::Word, Some("d"));
+    assert_next_token(&mut lexer, TokenKind::RedirectFdAppend, None);
+    assert_next_token(&mut lexer, TokenKind::Pipe, None);
+    assert_next_token(&mut lexer, TokenKind::Word, Some("e"));
 }
 
 #[test]
@@ -117,6 +126,34 @@ fn test_comment_token_preserves_hash_boundaries() {
     assert_next_token_with_comments(&mut lexer, TokenKind::QuotedWord, Some("# nope"));
     assert_next_token_with_comments(&mut lexer, TokenKind::Comment, Some(" yep"));
     assert!(lexer.next_lexed_token_with_comments().is_none());
+}
+
+#[test]
+fn test_hash_after_closing_paren_depends_on_what_the_paren_opened() {
+    let mut subshell = Lexer::new("(a)# c\n");
+    assert_next_token_with_comments(&mut subshell, TokenKind::LeftParen, None);
+    assert_next_token_with_comments(&mut subshell, TokenKind::Word, Some("a"));
+    assert_next_token_with_comments(&mut subshell, TokenKind::RightParen, None);
+    assert_next_token_with_comments(&mut subshell, TokenKind::Comment, Some(" c"));
+
+    let mut arithmetic = Lexer::new("((a))#c");
+    assert_next_token_with_comments(&mut arithmetic, TokenKind::DoubleLeftParen, None);
+    assert_next_token_with_comments(&mut arithmetic, TokenKind::Word, Some("a"));
+    assert_next_token_with_comments(&mut arithmetic, TokenKind::DoubleRightParen, None);
+    assert_next_token_with_comments(&mut arithmetic, TokenKind::Comment, Some("c"));
+
+    let mut process_substitution = Lexer::new("<(a)#b");
+    assert_next_token_with_comments(&mut process_substitution, TokenKind::ProcessSubIn, None);
+    assert_next_token_with_comments(&mut process_substitution, TokenKind::Word, Some("a"));
+    assert_next_token_with_comments(&mut process_substitution, TokenKind::RightParen, None);
+    assert_next_token_with_comments(&mut process_substitution, TokenKind::Word, Some("#b"));
+
+    let mut bash_array = Lexer::new("x=(1)#y");
+    assert_next_token_with_comments(&mut bash_array, TokenKind::Word, Some("x="));
+    assert_next_token_with_comments(&mut bash_array, TokenKind::LeftParen, None);
+    assert_next_token_with_comments(&mut bash_array, TokenKind::Word, Some("1"));
+    assert_next_token_with_comments(&mut bash_array, TokenKind::RightParen, None);
+    assert_next_token_with_comments(&mut bash_array, TokenKind::Word, Some("#y"));
 }
 
 #[test]

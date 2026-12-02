@@ -637,6 +637,38 @@ fn test_zsh_conditional_numeric_range_requires_hyphen() {
 }
 
 #[test]
+fn test_zsh_conditional_repetition_after_numeric_range_keeps_following_list() {
+    for (input, pattern) in [
+        ("[[ $v = <-># ]] && c\n", "<->#"),
+        ("[[ $v = <1-5>## ]] && c\n", "<1-5>##"),
+        ("[[ $v = x<->#y ]] && c\n", "x<->#y"),
+        ("[[ $v = (<->)# ]] && c\n", "(<->)#"),
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        assert_eq!(script.body.len(), 1, "{input:?}");
+
+        let list = expect_binary(&script.body[0]);
+        assert_eq!(list.op, BinaryOp::And, "{input:?}");
+        assert_eq!(expect_simple(&list.right).name.render(input), "c");
+
+        let (compound, _) = expect_compound(&list.left);
+        let AstCompoundCommand::Conditional(command) = compound else {
+            panic!("expected conditional compound command");
+        };
+        let ConditionalExpr::Binary(binary) = &command.expression else {
+            panic!("expected binary conditional");
+        };
+        let ConditionalExpr::Pattern(rhs) = binary.right.as_ref() else {
+            panic!("expected pattern rhs");
+        };
+        assert_eq!(rhs.span.slice(input), pattern);
+    }
+}
+
+#[test]
 fn test_zsh_setopt_ksh_glob_changes_following_conditional_pattern_parse() {
     let input = concat!(
         "[[ $mode == @(disable|enable) ]]\n",
@@ -979,6 +1011,187 @@ fn test_posix_dialect_rejects_double_bracket_conditionals() {
     ));
 }
 
+fn parse_zsh_conditional(input: &str) -> ConditionalExpr {
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::Conditional(command) = compound else {
+        panic!("expected conditional compound command for {input:?}");
+    };
+    command.expression.clone()
+}
+
+fn expect_module_condition(expression: &ConditionalExpr) -> &ConditionalModuleExpr {
+    let ConditionalExpr::Module(module) = expression else {
+        panic!("expected module condition, got {expression:?}");
+    };
+    module
+}
+
+#[test]
+fn test_parse_zsh_prefix_module_conditions_with_operands() {
+    for (input, name, operands) in [
+        ("[[ -prefix x ]]\n", "-prefix", vec!["x"]),
+        ("[[ -prefix 1 *@ ]]\n", "-prefix", vec!["1", "*@"]),
+        ("[[ -suffix [-+]* ]]\n", "-suffix", vec!["[-+]*"]),
+        ("[[ -after x ]]\n", "-after", vec!["x"]),
+        ("[[ -between a b ]]\n", "-between", vec!["a", "b"]),
+        (
+            "[[ -prefix 1 (f|ht)tp(|s):// ]]\n",
+            "-prefix",
+            vec!["1", "(f|ht)tp(|s)://"],
+        ),
+        ("[[ -foo a == b ]]\n", "-foo", vec!["a", "==", "b"]),
+    ] {
+        let expression = parse_zsh_conditional(input);
+        let module = expect_module_condition(&expression);
+        assert_eq!(module.form, ConditionalModuleForm::Prefix);
+        assert_eq!(module.name.render(input), name);
+        assert_eq!(
+            module
+                .operands
+                .iter()
+                .map(|word| word.span.slice(input))
+                .collect::<Vec<_>>(),
+            operands,
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn test_parse_zsh_module_conditions_inside_logical_and_negated_terms() {
+    let input = "[[ ! -prefix - && -n $x ]]\n";
+    let ConditionalExpr::Binary(binary) = parse_zsh_conditional(input) else {
+        panic!("expected binary conditional");
+    };
+    assert_eq!(binary.op, ConditionalBinaryOp::And);
+    let ConditionalExpr::Unary(negated) = binary.left.as_ref() else {
+        panic!("expected negated module condition");
+    };
+    assert_eq!(negated.op, ConditionalUnaryOp::Not);
+    let module = expect_module_condition(&negated.expr);
+    assert_eq!(module.span.slice(input), "-prefix -");
+    assert!(matches!(
+        binary.right.as_ref(),
+        ConditionalExpr::Unary(unary) if unary.op == ConditionalUnaryOp::NonEmptyString
+    ));
+}
+
+#[test]
+fn test_parse_zsh_infix_module_condition() {
+    let input = "[[ $text -pcre-match ^d+$ ]]\n";
+    let expression = parse_zsh_conditional(input);
+    let module = expect_module_condition(&expression);
+    assert_eq!(module.form, ConditionalModuleForm::Infix);
+    assert_eq!(module.name.render(input), "-pcre-match");
+    assert_eq!(module.operands.len(), 2);
+    assert_eq!(module.span.slice(input), "$text -pcre-match ^d+$");
+}
+
+#[test]
+fn test_zsh_builtin_condition_operators_keep_their_trees() {
+    let input = "[[ -n x ]]\n";
+    assert!(matches!(
+        parse_zsh_conditional(input),
+        ConditionalExpr::Unary(unary) if unary.op == ConditionalUnaryOp::NonEmptyString
+    ));
+
+    let input = "[[ -foo == b ]]\n";
+    assert!(matches!(
+        parse_zsh_conditional(input),
+        ConditionalExpr::Binary(binary) if binary.op == ConditionalBinaryOp::PatternEq
+    ));
+
+    let input = "[[ -foo ]]\n";
+    assert!(matches!(
+        parse_zsh_conditional(input),
+        ConditionalExpr::Word(_)
+    ));
+
+    assert!(
+        Parser::with_dialect("[[ -prefix x ]]\n", ShellDialect::Bash)
+            .parse()
+            .is_err()
+    );
+}
+
+#[test]
+fn test_parse_zsh_doubled_parens_in_conditional_term_position_are_nested_groups() {
+    let input = "[[ (( -n $a )) && -z $b ]]\n";
+    let ConditionalExpr::Binary(binary) = parse_zsh_conditional(input) else {
+        panic!("expected binary conditional");
+    };
+    assert_eq!(binary.op, ConditionalBinaryOp::And);
+    let ConditionalExpr::Parenthesized(outer) = binary.left.as_ref() else {
+        panic!("expected outer group");
+    };
+    let ConditionalExpr::Parenthesized(inner) = outer.expr.as_ref() else {
+        panic!("expected inner group");
+    };
+    assert!(matches!(
+        inner.expr.as_ref(),
+        ConditionalExpr::Unary(unary) if unary.op == ConditionalUnaryOp::NonEmptyString
+    ));
+
+    let input = "[[ -n $a && (( $b == c || $b == d )) ]]\n";
+    let ConditionalExpr::Binary(binary) = parse_zsh_conditional(input) else {
+        panic!("expected binary conditional");
+    };
+    let ConditionalExpr::Parenthesized(outer) = binary.right.as_ref() else {
+        panic!("expected outer group");
+    };
+    let ConditionalExpr::Parenthesized(inner) = outer.expr.as_ref() else {
+        panic!("expected inner group");
+    };
+    assert!(matches!(
+        inner.expr.as_ref(),
+        ConditionalExpr::Binary(binary) if binary.op == ConditionalBinaryOp::Or
+    ));
+
+    let input = "[[ $# -gt 1 || (( -n $opts && -z $opt_d ) && $# -gt 0 ) ]]\n";
+    let ConditionalExpr::Binary(binary) = parse_zsh_conditional(input) else {
+        panic!("expected binary conditional");
+    };
+    let ConditionalExpr::Parenthesized(outer) = binary.right.as_ref() else {
+        panic!("expected outer group");
+    };
+    assert!(matches!(
+        outer.expr.as_ref(),
+        ConditionalExpr::Binary(binary) if binary.op == ConditionalBinaryOp::And
+    ));
+}
+
+#[test]
+fn test_parse_zsh_paren_words_as_binary_operands() {
+    for (input, operand) in [
+        ("[[ $CURRENT -eq ((offset+4)) ]]\n", "((offset+4))"),
+        (
+            "[[ $CURRENT -gt (( argcount + 2 )) ]]\n",
+            "(( argcount + 2 ))",
+        ),
+    ] {
+        let ConditionalExpr::Binary(binary) = parse_zsh_conditional(input) else {
+            panic!("expected binary conditional for {input:?}");
+        };
+        let ConditionalExpr::Word(word) = binary.right.as_ref() else {
+            panic!("expected word operand for {input:?}");
+        };
+        assert_eq!(word.span.slice(input), operand);
+    }
+}
+
+#[test]
+fn test_parse_zsh_pattern_with_bracket_as_first_bracket_member() {
+    let input = "[[ $PREFIX = *[@:]*[[@:]* ]]\n";
+    let ConditionalExpr::Binary(binary) = parse_zsh_conditional(input) else {
+        panic!("expected binary conditional");
+    };
+    assert_eq!(binary.right.span().slice(input), "*[@:]*[[@:]*");
+}
+
 #[test]
 fn test_bash_and_mksh_dialects_accept_double_bracket_conditionals() {
     Parser::with_dialect("[[ foo == bar ]]\n", ShellDialect::Bash)
@@ -990,4 +1203,56 @@ fn test_bash_and_mksh_dialects_accept_double_bracket_conditionals() {
     Parser::with_dialect("[[ foo == bar ]]\n", ShellDialect::Zsh)
         .parse()
         .unwrap();
+}
+
+#[test]
+fn test_conditional_operand_parens_follow_each_shell() {
+    for input in [
+        "[[ ab = (a|b) ]]\n",
+        "[[ ab = (a|b)# ]]\n",
+        "[[ ab == x(a|b) ]]\n",
+        "[[ a(b) = c ]]\n",
+        "[[ -n a(b) ]]\n",
+        "[[ x -nt (a) ]]\n",
+    ] {
+        assert!(Parser::new(input).parse().is_err(), "bash {input:?}");
+        Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap();
+    }
+
+    for input in ["[[ -n (a) ]]\n", "[[ ab < (a) ]]\n", "[[ -f (#i)foo ]]\n"] {
+        for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+            assert!(
+                Parser::with_dialect(input, dialect).parse().is_err(),
+                "{dialect:?} {input:?}"
+            );
+        }
+    }
+
+    for input in [
+        "[[ a = a@(b) ]]\n",
+        "[[ a = !(b) ]]\n",
+        "[[ a = $(echo a) ]]\n",
+        "[[ a = $((1)) ]]\n",
+        "[[ a = ${x:-(} ]]\n",
+        "[[ a = a\\(b\\) ]]\n",
+        "[[ a = \"(\"b ]]\n",
+        "[[ ab =~ (a|b) ]]\n",
+        "[[ ( a = b ) ]]\n",
+        "[[ -f <(echo) ]]\n",
+    ] {
+        for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+            Parser::with_dialect(input, dialect).parse().unwrap();
+        }
+    }
+
+    // bash only parses a backtick body when it runs it; zsh parses it with the command.
+    let input = "[[ a = `echo (` ]]\n";
+    Parser::new(input).parse().unwrap();
+    assert!(
+        Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .is_err()
+    );
 }

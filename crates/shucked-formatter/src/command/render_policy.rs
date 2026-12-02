@@ -76,14 +76,21 @@ pub(crate) fn span_render_end_line(
     }
 }
 
-pub(crate) fn stmt_has_trailing_comment(
-    stmt: &Stmt,
-    source_map: &crate::comments::SourceMap<'_>,
-) -> bool {
-    let raw = stmt_span(stmt);
-    let formatted = stmt_format_span(stmt);
-    raw.end.offset() > formatted.end.offset()
-        && source_map.contains_comment_between(formatted.end.offset(), raw.end.offset())
+pub(crate) fn stmt_has_trailing_comment(stmt: &Stmt) -> bool {
+    stmt.inline_comment.is_some()
+        && stmt.terminator.is_none()
+        && !command_ends_with_group(&stmt.command)
+}
+
+// Comments after a closing `}` or `)` are rendered as group close suffixes.
+fn command_ends_with_group(command: &Command) -> bool {
+    match command {
+        Command::Compound(CompoundCommand::BraceGroup(_) | CompoundCommand::Subshell(_)) => true,
+        Command::Binary(command) => {
+            command.right.redirects.is_empty() && command_ends_with_group(&command.right.command)
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn should_render_verbatim_with_heredoc(
@@ -97,7 +104,12 @@ pub(crate) fn should_render_verbatim_with_heredoc(
         || (options.keep_padding() && stmt_has_alignment_sensitive_padding(stmt, source_map))
         || (contains_heredoc
             && !matches!(stmt.command, Command::Binary(_))
-            && stmt_has_trailing_comment(stmt, source_map))
+            && stmt_has_trailing_comment(stmt))
+        || (!stmt.interior_comments.is_empty()
+            && matches!(
+                stmt.command,
+                Command::Compound(CompoundCommand::Conditional(_))
+            ))
 }
 
 pub(crate) fn stmt_attachment_span_with_heredoc<F>(
@@ -221,15 +233,17 @@ pub(crate) fn if_close_span(
     source: &str,
     source_map: &crate::comments::SourceMap<'_>,
 ) -> Span {
-    let (syntax_close, keyword) = match command.syntax {
-        IfSyntax::ThenFi { fi_span, .. } => (fi_span, "fi"),
-        IfSyntax::Brace {
-            right_brace_span, ..
-        } => (right_brace_span, "}"),
+    let keyword = match command.syntax {
+        IfSyntax::ThenFi { .. } | IfSyntax::Mixed { fi_span: Some(_) } => "fi",
+        IfSyntax::Brace { .. } | IfSyntax::Mixed { fi_span: None } => "}",
     };
-    let kind = match command.syntax {
-        IfSyntax::ThenFi { .. } => CloseDelimiterKind::Fi,
-        IfSyntax::Brace { .. } => CloseDelimiterKind::RightBrace,
+    let Some(syntax_close) = command.close_span() else {
+        return Span::from_positions(command.span.end, command.span.end);
+    };
+    let kind = if keyword == "fi" {
+        CloseDelimiterKind::Fi
+    } else {
+        CloseDelimiterKind::RightBrace
     };
     if let Some(indexed_close) = source_map.close_delimiter_span(command.span, kind) {
         return indexed_close;
@@ -426,7 +440,7 @@ fn command_token_spans(command: &Command) -> Vec<Span> {
                 .iter()
                 .map(|assignment| assignment.span)
                 .collect::<Vec<_>>();
-            if !command.name.parts.is_empty() {
+            if command.has_name() {
                 spans.push(command.name.span);
             }
             spans.extend(command.args.iter().map(|word| word.span));

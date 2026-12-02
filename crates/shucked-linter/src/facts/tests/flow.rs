@@ -3,7 +3,7 @@ use crate::facts::{
     collect_precise_function_return_guard_suppressions_in_seq,
     stmt_is_non_test_return_status_guard, stmt_is_unary_test_return_status_guard,
 };
-use shucked_ast::{Command, CompoundCommand};
+use shucked_ast::{BraceGroupCommand, Command, CompoundCommand};
 
 #[test]
 fn assignment_value_facts_ignore_line_continuation_backslashes_for_shell_quoting_literals() {
@@ -39,15 +39,21 @@ fn assignment_value_facts_keep_single_quoted_backslash_newlines_for_shell_quotin
 fn background_semicolon_facts_report_plain_semicolons() {
     let source = "#!/bin/bash\necho x &;\necho y & ;\n";
 
-    with_facts(source, None, |_, facts| {
-        let spans = facts.command_facts().background_semicolon_spans();
+    with_recovered_facts_dialect(
+        source,
+        shucked_parser::parser::ShellDialect::Bash,
+        ShellDialect::Bash,
+        |output, facts| {
+            assert!(output.is_err(), "bash rejects `;` after `&`");
+            let spans = facts.command_facts().background_semicolon_spans();
 
-        assert_eq!(spans.len(), 2);
-        assert_eq!(spans[0].slice(source), ";");
-        assert_eq!(spans[0].start.line(), 2);
-        assert_eq!(spans[1].slice(source), ";");
-        assert_eq!(spans[1].start.line(), 3);
-    });
+            assert_eq!(spans.len(), 2);
+            assert_eq!(spans[0].slice(source), ";");
+            assert_eq!(spans[0].start.line(), 2);
+            assert_eq!(spans[1].slice(source), ";");
+            assert_eq!(spans[1].start.line(), 3);
+        },
+    );
 }
 
 #[test]
@@ -332,14 +338,19 @@ pkg_check() {
     let Command::Function(build_config) = &output.file.body[0].command else {
         panic!("expected function");
     };
-    let Command::Compound(CompoundCommand::BraceGroup(build_body)) = &build_config.body.command
+    let Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+        body: build_body, ..
+    })) = &build_config.body.command
     else {
         panic!("expected brace-group function body");
     };
     let Command::Function(pkg_check) = &output.file.body[1].command else {
         panic!("expected second function");
     };
-    let Command::Compound(CompoundCommand::BraceGroup(pkg_body)) = &pkg_check.body.command else {
+    let Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+        body: pkg_body, ..
+    })) = &pkg_check.body.command
+    else {
         panic!("expected brace-group function body");
     };
 

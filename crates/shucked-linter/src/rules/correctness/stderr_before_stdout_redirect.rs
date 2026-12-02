@@ -184,7 +184,10 @@ fn is_stdout_file_redirect(redirect: &RedirectFact<'_>) -> bool {
 fn redirect_conflicts_with_stderr_reorder(redirect: &RedirectFact<'_>) -> bool {
     let data = redirect.redirect();
     data.fd == Some(2)
-        || data.kind == RedirectKind::OutputBoth
+        || matches!(
+            data.kind,
+            RedirectKind::OutputBoth | RedirectKind::AppendBoth
+        )
         || (data.kind == RedirectKind::DupOutput
             && redirect
                 .analysis()

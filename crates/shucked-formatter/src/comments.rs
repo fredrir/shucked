@@ -1,5 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
+use rustc_hash::FxHashMap as HashMap;
+
 use shucked_ast::{Comment, Position, Span, TextSize};
 use shucked_indexer::{
     CloseDelimiterIndex, CloseDelimiterKind, IndexedComment, Indexer, LineIndex,
@@ -20,6 +22,7 @@ struct SourceMapData {
     first_non_whitespace: Vec<OnceLock<Option<usize>>>,
     hash_offsets: Vec<usize>,
     track_alignment: bool,
+    formatted_code_widths: OnceLock<HashMap<usize, usize>>,
 }
 
 impl<'a> SourceMap<'a> {
@@ -108,8 +111,23 @@ impl<'a> SourceMap<'a> {
                 first_non_whitespace,
                 hash_offsets,
                 track_alignment,
+                formatted_code_widths: OnceLock::new(),
             }),
         }
+    }
+
+    pub(crate) fn set_formatted_code_widths(&self, widths: HashMap<usize, usize>) {
+        let _ = self.data.formatted_code_widths.set(widths);
+    }
+
+    /// Formatted width of the code before the inline comment starting at `comment_offset`.
+    #[must_use]
+    pub(crate) fn formatted_code_width(&self, comment_offset: usize) -> Option<usize> {
+        self.data
+            .formatted_code_widths
+            .get()?
+            .get(&comment_offset)
+            .copied()
     }
 
     #[must_use]
@@ -248,6 +266,25 @@ impl<'a> SourceMap<'a> {
             .get(index)
             .copied()
             .filter(|offset| *offset < end)
+    }
+
+    /// End of the `open` delimiter of an empty group closing at `close_offset`, skipping blanks and comments.
+    #[must_use]
+    pub(crate) fn empty_group_open_end_offset(
+        &self,
+        close_offset: usize,
+        open: char,
+    ) -> Option<usize> {
+        let mut end = close_offset;
+        loop {
+            let before = self.source.get(..end)?;
+            let content_end = before.trim_end_matches(char::is_whitespace).len();
+            let (line_start, _) = self.line_bounds_for_offset(content_end.checked_sub(1)?)?;
+            match self.first_comment_between(line_start, content_end) {
+                Some(hash) => end = hash,
+                None => return before[..content_end].ends_with(open).then_some(content_end),
+            }
+        }
     }
 
     #[must_use]

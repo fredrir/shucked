@@ -86,7 +86,11 @@ impl<'a> Parser<'a> {
                 reference: *reference,
                 operator,
             }),
-            WordPart::Variable(name) if raw_body_text == name.as_str() => {
+            WordPart::Variable(name)
+                if raw_body_text == name.as_str()
+                    || Self::joined_prefix_len(&raw_body_text, name.as_str())
+                        == Some(raw_body_text.len()) =>
+            {
                 Some(BourneParameterExpansion::Access {
                     reference: self.parameter_var_ref(
                         part_start,
@@ -156,11 +160,17 @@ impl<'a> Parser<'a> {
     ) -> SourceText {
         if source_backed && span.end.offset() <= self.input.len() {
             let syntax = span.slice(self.input);
-            if let Some(body) = syntax
-                .strip_prefix("${")
-                .and_then(|syntax| syntax.strip_suffix('}'))
+            let after_dollar = syntax
+                .strip_prefix('$')
+                .map(|rest| rest.trim_start_matches("\\\n"));
+            // An unterminated `${` still keeps its opener out of the body.
+            if let Some(after_dollar) = after_dollar
+                && let Some(body) = after_dollar.strip_prefix('{')
             {
-                let start = span.start.advanced_by("${");
+                let body = body.strip_suffix('}').unwrap_or(body);
+                let start = span
+                    .start
+                    .advanced_by(&syntax[..syntax.len() - after_dollar.len() + 1]);
                 let end = start.advanced_by(body);
                 return SourceText::source(Span::from_positions(start, end));
             }
@@ -168,12 +178,8 @@ impl<'a> Parser<'a> {
 
         let mut syntax = String::new();
         self.push_word_part_syntax(&mut syntax, part, span);
-        let body = syntax
-            .strip_prefix("${")
-            .and_then(|syntax| syntax.strip_suffix('}'))
-            .unwrap_or(syntax.as_str())
-            .to_string();
-        SourceText::from(body)
+        let body = syntax.strip_prefix("${").unwrap_or(&syntax);
+        SourceText::from(body.strip_suffix('}').unwrap_or(body).to_string())
     }
 
     pub(in crate::parser) fn zsh_parameter_word_part(
@@ -201,60 +207,62 @@ impl<'a> Parser<'a> {
             return None;
         }
 
-        let close_rel = rest[1..].find(')')?;
-        let close = start + 1 + close_rel;
-        let group_text = &text[start..=close];
-        let inner = &text[start + 1..close];
         let group_start = base.advanced_by(&text[..start]);
-        let group_span = Span::from_positions(group_start, group_start.advanced_by(group_text));
-        let mut modifiers = Vec::new();
-        let mut index = 0usize;
-
-        while index < inner.len() {
-            let name = inner[index..].chars().next()?;
+        let mut flags = Vec::new();
+        let mut index = start + 1;
+        loop {
+            let name = text[index..].chars().next()?;
             index += name.len_utf8();
-
-            let mut argument_delimiter = None;
+            if name == ')' {
+                break;
+            }
             let mut argument = None;
-            if matches!(name, 's' | 'j')
-                && let Some(delimiter) = inner[index..].chars().next()
-            {
-                index += delimiter.len_utf8();
+            if zsh_flag_takes_arguments(name) {
+                let open = text[index..].chars().next()?;
+                let close = closing_flag_delimiter(open);
+                index += open.len_utf8();
                 let argument_start = index;
-                while index < inner.len() {
-                    let ch = inner[index..].chars().next()?;
-                    if ch == delimiter {
-                        let argument_text = &inner[argument_start..index];
-                        let argument_base =
-                            group_start.advanced_by(&group_text[..1 + argument_start]);
-                        let argument_end = argument_base.advanced_by(argument_text);
-                        argument_delimiter = Some(delimiter);
-                        argument = Some(self.source_text(
-                            argument_text.to_string(),
-                            argument_base,
-                            argument_end,
-                        ));
-                        index += delimiter.len_utf8();
+                loop {
+                    index += text[index..].find(close)? + close.len_utf8();
+                    // `l:expr::fill::fill:` and `r:...` chain extra arguments with a doubled delimiter.
+                    if !matches!(name, 'l' | 'r') || !text[index..].starts_with(open) {
                         break;
                     }
-                    index += ch.len_utf8();
+                    index += open.len_utf8();
                 }
+                argument = Some((open, argument_start, index - close.len_utf8()));
             }
-
-            let argument_word_ast = argument
-                .as_ref()
-                .map(|argument| Box::new(self.parse_source_text_as_word(argument)));
-
-            modifiers.push(ZshModifier {
-                name,
-                argument,
-                argument_word_ast,
-                argument_delimiter,
-                span: group_span,
-            });
+            flags.push((name, argument));
         }
 
-        Some((close + 1, modifiers))
+        let group_span = Span::from_positions(group_start, base.advanced_by(&text[..index]));
+        let modifiers = flags
+            .into_iter()
+            .map(|(name, argument)| {
+                let argument_delimiter = argument.map(|(open, _, _)| open);
+                let argument = argument.map(|(_, argument_start, argument_end)| {
+                    let argument_base = base.advanced_by(&text[..argument_start]);
+                    let argument_text = &text[argument_start..argument_end];
+                    self.source_text(
+                        argument_text.to_string(),
+                        argument_base,
+                        argument_base.advanced_by(argument_text),
+                    )
+                });
+                let argument_word_ast = argument
+                    .as_ref()
+                    .map(|argument| Box::new(self.parse_source_text_as_word(argument)));
+                ZshModifier {
+                    name,
+                    argument,
+                    argument_word_ast,
+                    argument_delimiter,
+                    span: group_span,
+                }
+            })
+            .collect();
+
+        Some((index, modifiers))
     }
 
     pub(in crate::parser) fn parse_zsh_parameter_syntax(
@@ -268,18 +276,23 @@ impl<'a> Parser<'a> {
         let mut length_prefix = None;
         let source_backed = raw_body.is_source_backed();
 
+        index = skip_text_continuations(text, index);
         while text[index..].starts_with('(')
             && let Some((next_index, group_modifiers)) =
                 self.parse_zsh_modifier_group(text, base, index)
         {
             modifiers.extend(group_modifiers);
-            index = next_index;
+            index = skip_text_continuations(text, next_index);
         }
 
         while index < text.len() {
+            index = skip_text_continuations(text, index);
             let Some(flag) = text[index..].chars().next() else {
                 break;
             };
+            let set_test_prefix = flag == '+'
+                && text[skip_text_continuations(text, index + 1)..]
+                    .starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_');
             match flag {
                 '=' | '~' | '^' => {
                     let modifier_start = base.advanced_by(&text[..index]);
@@ -300,10 +313,23 @@ impl<'a> Parser<'a> {
                     length_prefix = Some(Span::from_positions(prefix_start, prefix_end));
                     index += '#'.len_utf8();
                 }
+                '+' if set_test_prefix => {
+                    let modifier_start = base.advanced_by(&text[..index]);
+                    modifiers.push(ZshModifier {
+                        name: '+',
+                        argument: None,
+                        argument_word_ast: None,
+                        argument_delimiter: None,
+                        span: Span::from_positions(modifier_start, modifier_start.advanced_by("+")),
+                    });
+                    index = skip_text_continuations(text, index + '+'.len_utf8());
+                    break;
+                }
                 _ => break,
             }
         }
 
+        let mut chained_subscripts = Vec::new();
         let (target, operation_index) = if text[index..].starts_with("${") {
             let end = self
                 .find_matching_parameter_end(&text[index..])
@@ -311,7 +337,14 @@ impl<'a> Parser<'a> {
             let nested_text = &text[index..index + end];
             let target =
                 self.parse_nested_parameter_target(nested_text, base.advanced_by(&text[..index]));
-            (target, index + end)
+            let chained_end = self.collect_zsh_chained_subscripts(
+                text,
+                index + end,
+                text.len(),
+                base,
+                &mut chained_subscripts,
+            );
+            (target, chained_end)
         } else if text[index..].starts_with(':') || text[index..].is_empty() {
             (ZshExpansionTarget::Empty, index)
         } else {
@@ -319,7 +352,22 @@ impl<'a> Parser<'a> {
                 .find_zsh_operation_start(&text[index..])
                 .map(|offset| index + offset)
                 .unwrap_or(text.len());
-            let raw_target = &text[index..end];
+            let head_end = Self::zsh_subscripted_name_end(&text[index..end])
+                .map(|head_len| index + head_len)
+                .filter(|&head_end| {
+                    self.collect_zsh_chained_subscripts(
+                        text,
+                        head_end,
+                        end,
+                        base,
+                        &mut chained_subscripts,
+                    ) == end
+                })
+                .unwrap_or(end);
+            if head_end == end {
+                chained_subscripts.clear();
+            }
+            let raw_target = &text[index..head_end];
             let trimmed = raw_target.trim();
             let target = if trimmed.is_empty() {
                 ZshExpansionTarget::Empty
@@ -346,10 +394,48 @@ impl<'a> Parser<'a> {
 
         ZshParameterExpansion {
             target,
+            chained_subscripts,
             modifiers,
             length_prefix,
             operation,
         }
+    }
+
+    /// Length of a `name[...]` target when more `[...]` groups follow it.
+    fn zsh_subscripted_name_end(target: &str) -> Option<usize> {
+        let open = target.find('[')?;
+        if !Self::is_plain_parameter_access_name(&target[..open]) {
+            return None;
+        }
+        let head_end = open + zsh_subscript_group_len(&target[open..])?;
+        target[head_end..].starts_with('[').then_some(head_end)
+    }
+
+    /// Collects consecutive `[...]` groups in `text[start..end]`, returning where they stop.
+    fn collect_zsh_chained_subscripts(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        base: Position,
+        subscripts: &mut Vec<Subscript>,
+    ) -> usize {
+        let mut cursor = start;
+        while cursor < end
+            && text[cursor..end].starts_with('[')
+            && let Some(group_len) = zsh_subscript_group_len(&text[cursor..end])
+        {
+            let inner = &text[cursor + 1..cursor + group_len - 1];
+            let inner_start = base.advanced_by(&text[..cursor + 1]);
+            let inner_end = inner_start.advanced_by(inner);
+            subscripts.push(self.subscript_from_source_text(
+                self.source_text_from_str(inner, inner_start, inner_end),
+                None,
+                SubscriptInterpretation::Indexed,
+            ));
+            cursor += group_len;
+        }
+        cursor
     }
 
     pub(in crate::parser) fn parse_zsh_target_from_text(
@@ -420,10 +506,7 @@ impl<'a> Parser<'a> {
             trimmed
         };
 
-        Self::is_plain_parameter_access_name(name)
-            || name
-                .strip_prefix('+')
-                .is_some_and(Self::is_plain_parameter_access_name)
+        Self::is_plain_parameter_access_name(&without_line_continuations(name))
     }
 
     pub(in crate::parser) fn parse_nested_parameter_target(
@@ -454,6 +537,7 @@ impl<'a> Parser<'a> {
             || raw_body_text.starts_with('~')
             || raw_body_text.starts_with('.')
             || raw_body_text.starts_with('#')
+            || raw_body_text.starts_with('+')
             || raw_body_text.starts_with('"')
             || raw_body_text.starts_with('\'')
             || raw_body_text.starts_with('$')
@@ -495,7 +579,7 @@ impl<'a> Parser<'a> {
                 SubscriptInterpretation::Contextual,
             );
             return VarRef {
-                name: Name::from(name),
+                name: Name::from(without_line_continuations(name).as_ref()),
                 name_span: Span::from_positions(base, base.advanced_by(name)),
                 subscript: Some(Box::new(subscript)),
                 span,
@@ -503,7 +587,7 @@ impl<'a> Parser<'a> {
         }
 
         VarRef {
-            name: Name::from(trimmed),
+            name: Name::from(without_line_continuations(trimmed).as_ref()),
             name_span: span,
             subscript: None,
             span,
@@ -534,21 +618,32 @@ impl<'a> Parser<'a> {
 
     pub(in crate::parser) fn find_zsh_operation_start(&self, text: &str) -> Option<usize> {
         let mut bracket_depth = 0_usize;
+        let mut expansion_depth = 0_usize;
         let mut in_single = false;
         let mut in_double = false;
+        let mut in_backtick = false;
         let mut escaped = false;
+        let mut prev_char = None;
 
         for (index, ch) in text.char_indices() {
             if escaped {
                 escaped = false;
+                prev_char = None;
                 continue;
             }
+            let opens_expansion = prev_char == Some('$');
+            prev_char = Some(ch);
 
             match ch {
                 '\\' if !in_single => escaped = true,
-                '\'' if !in_double => in_single = !in_single,
-                '"' if !in_single => in_double = !in_double,
-                '[' if !in_single && !in_double => bracket_depth += 1,
+                '\'' if !in_double && !in_backtick => in_single = !in_single,
+                '"' if !in_single && !in_backtick => in_double = !in_double,
+                '`' if !in_single => in_backtick = !in_backtick,
+                _ if in_single || in_backtick => {}
+                '(' | '{' if expansion_depth > 0 || opens_expansion => expansion_depth += 1,
+                ')' | '}' if expansion_depth > 0 => expansion_depth -= 1,
+                _ if expansion_depth > 0 => {}
+                '[' if !in_double => bracket_depth += 1,
                 ']' if !in_single && !in_double && bracket_depth > 0 => bracket_depth -= 1,
                 ':' if !in_single && !in_double && bracket_depth == 0 => return Some(index),
                 '#' | '%' | '/' | '^' | ',' | '~'
@@ -647,6 +742,8 @@ impl<'a> Parser<'a> {
     }
 
     pub(in crate::parser) fn zsh_modifier_suffix_candidate(rest: &str) -> bool {
+        let rest = without_line_continuations(rest);
+        let rest = rest.as_ref();
         if rest.is_empty() {
             return false;
         }
@@ -682,10 +779,10 @@ impl<'a> Parser<'a> {
         text: &str,
         base: Position,
     ) -> ZshExpansionOperation {
-        if let Some(operand) = text.strip_prefix(":#") {
+        if let Some(len) = Self::joined_prefix_len(text, ":#") {
             let operand = self.source_text(
-                operand.to_string(),
-                base.advanced_by(":#"),
+                text[len..].to_string(),
+                base.advanced_by(&text[..len]),
                 base.advanced_by(text),
             );
             return ZshExpansionOperation::PatternOperation {
@@ -695,25 +792,18 @@ impl<'a> Parser<'a> {
             };
         }
 
-        if let Some((kind, operand)) = text
-            .strip_prefix(":-")
-            .map(|operand| (ZshDefaultingOp::UseDefault, operand))
-            .or_else(|| {
-                text.strip_prefix(":=")
-                    .map(|operand| (ZshDefaultingOp::AssignDefault, operand))
-            })
-            .or_else(|| {
-                text.strip_prefix(":+")
-                    .map(|operand| (ZshDefaultingOp::UseReplacement, operand))
-            })
-            .or_else(|| {
-                text.strip_prefix(":?")
-                    .map(|operand| (ZshDefaultingOp::Error, operand))
-            })
+        if let Some((kind, len)) = [
+            (":-", ZshDefaultingOp::UseDefault),
+            (":=", ZshDefaultingOp::AssignDefault),
+            (":+", ZshDefaultingOp::UseReplacement),
+            (":?", ZshDefaultingOp::Error),
+        ]
+        .into_iter()
+        .find_map(|(prefix, kind)| Self::joined_prefix_len(text, prefix).map(|len| (kind, len)))
         {
             let operand = self.source_text(
-                operand.to_string(),
-                base.advanced_by(&text[..2]),
+                text[len..].to_string(),
+                base.advanced_by(&text[..len]),
                 base.advanced_by(text),
             );
             return ZshExpansionOperation::Defaulting {
@@ -731,7 +821,7 @@ impl<'a> Parser<'a> {
             ("%", ZshTrimOp::RemoveSuffixShort),
         ]
         .into_iter()
-        .find_map(|(prefix, kind)| text.starts_with(prefix).then_some((kind, prefix.len())))
+        .find_map(|(prefix, kind)| Self::joined_prefix_len(text, prefix).map(|len| (kind, len)))
         {
             let operand = self.zsh_operation_source_text(text, base, prefix_len, text.len());
             return ZshExpansionOperation::TrimOperation {
@@ -748,7 +838,7 @@ impl<'a> Parser<'a> {
             ("/", ZshReplacementOp::ReplaceFirst),
         ]
         .into_iter()
-        .find_map(|(prefix, kind)| text.starts_with(prefix).then_some((kind, prefix.len())))
+        .find_map(|(prefix, kind)| Self::joined_prefix_len(text, prefix).map(|len| (kind, len)))
         {
             let rest = &text[prefix_len..];
             let separator = self.find_zsh_top_level_delimiter(rest, '/');
@@ -769,9 +859,15 @@ impl<'a> Parser<'a> {
             };
         }
 
-        if let Some(rest) = text.strip_prefix(':') {
+        if text.starts_with(':') {
+            let rest_start = skip_text_continuations(text, 1);
+            let rest = &text[rest_start..];
             if Self::zsh_modifier_suffix_candidate(rest) {
-                let text = self.source_text(text.to_string(), base, base.advanced_by(text));
+                let text = self.source_text(
+                    without_line_continuations(text).into_owned(),
+                    base,
+                    base.advanced_by(text),
+                );
                 return ZshExpansionOperation::Unknown {
                     word_ast: Box::new(self.parse_source_text_as_word(&text)),
                     text,
@@ -781,9 +877,15 @@ impl<'a> Parser<'a> {
             if Self::zsh_slice_candidate(rest) {
                 let separator = self.find_zsh_top_level_delimiter(rest, ':');
                 let offset_end = separator.unwrap_or(rest.len());
-                let offset = self.zsh_operation_source_text(text, base, 1, 1 + offset_end);
+                let offset =
+                    self.zsh_operation_source_text(text, base, rest_start, rest_start + offset_end);
                 let length = separator.map(|separator| {
-                    self.zsh_operation_source_text(text, base, 1 + separator + 1, text.len())
+                    self.zsh_operation_source_text(
+                        text,
+                        base,
+                        rest_start + separator + 1,
+                        text.len(),
+                    )
                 });
                 return ZshExpansionOperation::Slice {
                     offset_word_ast: Box::new(self.parse_source_text_as_word(&offset)),
@@ -802,4 +904,62 @@ impl<'a> Parser<'a> {
             text,
         }
     }
+}
+
+/// Parameter flags that read delimited arguments, as in `(s:,:)`, `(j. .)` or `(l:10::0:)`.
+fn zsh_flag_takes_arguments(flag: char) -> bool {
+    matches!(flag, 's' | 'j' | 'l' | 'r' | 'I' | 'Z' | 'g' | '_')
+}
+
+/// zsh closes a flag argument opened with `(`, `[`, `{` or `<` on the matching bracket.
+fn closing_flag_delimiter(open: char) -> char {
+    match open {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '<' => '>',
+        other => other,
+    }
+}
+
+fn skip_text_continuations(text: &str, index: usize) -> usize {
+    let rest = &text[index..];
+    index + rest.len() - rest.trim_start_matches("\\\n").len()
+}
+
+/// `text` with its `\<newline>` pairs removed, borrowed when there are none.
+pub(in crate::parser) fn without_line_continuations(text: &str) -> Cow<'_, str> {
+    if text.contains("\\\n") {
+        Cow::Owned(text.replace("\\\n", ""))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Byte length of the `[...]` group at the start of `text`, including both brackets.
+fn zsh_subscript_group_len(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (index, ch) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if !in_single => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '[' if !in_single && !in_double => depth += 1,
+            ']' if !in_single && !in_double => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }

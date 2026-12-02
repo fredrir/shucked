@@ -3,9 +3,9 @@ use crate::cfg::build_control_flow_graph;
 use crate::dataflow;
 use crate::reachability::{block_reaches_unless, block_reaches_without};
 use shucked_ast::{
-    BourneParameterExpansion, BuiltinCommand, CompoundCommand, ParameterExpansionSyntax, Pattern,
-    PatternPart, StmtSeq, StmtTerminator, Word, WordPart, WordPartNode, ZshExpansionTarget,
-    static_word_text,
+    BourneParameterExpansion, BraceGroupCommand, BuiltinCommand, CompoundCommand,
+    ParameterExpansionSyntax, Pattern, PatternPart, StmtSeq, StmtTerminator, SubshellCommand, Word,
+    WordPart, WordPartNode, ZshExpansionTarget, static_word_text,
 };
 
 impl<'model> SemanticAnalysis<'model> {
@@ -575,10 +575,13 @@ fn first_positional_dispatch_in_command(command: &Command) -> Option<Span> {
     match command {
         Command::Binary(command) => first_positional_dispatch_in_command(&command.left.command)
             .or_else(|| first_positional_dispatch_in_command(&command.right.command)),
-        Command::Compound(CompoundCommand::BraceGroup(commands))
-        | Command::Compound(CompoundCommand::Subshell(commands)) => {
-            first_positional_dispatch_in_commands(commands)
-        }
+        Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+            body: commands,
+            ..
+        }))
+        | Command::Compound(CompoundCommand::Subshell(SubshellCommand {
+            body: commands, ..
+        })) => first_positional_dispatch_in_commands(commands),
         Command::Compound(CompoundCommand::If(command)) => {
             first_positional_dispatch_in_commands(&command.condition)
                 .or_else(|| first_positional_dispatch_in_commands(&command.then_branch))

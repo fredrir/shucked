@@ -9,6 +9,7 @@ use crate::raw_syntax::{
     leading_shell_indent as line_leading_shell_indent, line_ends_with_raw_continuation_operator,
     line_without_continuation_backslash, matching_raw_command_substitution_close,
     normalize_raw_pipeline_continuations, redirect_operator_end, refine_common_indent,
+    rendered_lines_starting_inside_quotes,
 };
 use crate::source::{
     SourceView, command_substitution_source_closes_on_own_line,
@@ -35,12 +36,11 @@ mod raw_rewrites;
 
 pub(crate) use self::arithmetic::render_arithmetic_expr_to_buf;
 pub(crate) use self::core::{
-    render_escaped_multiline_word_syntax_to_buf, render_word_syntax_to_buf,
-    word_gap_end_before_trailing_continuation, word_is_quoted_command_substitution_only,
+    raw_preservation_survives_its_own_output, render_escaped_multiline_word_syntax_to_buf,
+    render_word_syntax_to_buf, word_gap_end_before_trailing_continuation,
+    word_is_quoted_command_substitution_only,
     word_is_quoted_formattable_command_substitution_only_with_facts,
 };
 pub(crate) use self::heredoc::render_heredoc_body_to_buf;
 pub(crate) use self::parameter::{parameter_defaulting_operator, render_pattern_syntax_to_buf};
-pub(crate) use self::raw_rewrites::{
-    normalize_raw_empty_parameter_replacement_delimiters, normalize_raw_unquoted_word_continuations,
-};
+pub(crate) use self::raw_rewrites::normalize_raw_unquoted_word_continuations;

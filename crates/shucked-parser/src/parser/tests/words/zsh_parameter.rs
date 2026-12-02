@@ -259,6 +259,65 @@ fn test_zsh_parameter_modifier_groups_split_flags_and_preserve_delimited_args() 
 }
 
 #[test]
+fn test_zsh_flags_with_arguments_read_the_whole_argument() {
+    let source = "print ${(l.$COLUMNS-${#ldisp}-1.):-} ${(l:10::0:)x} ${(l[8][*])x} \
+                  ${(Uj<,>)a} ${(@I:2:)a} ${(g::)x} ${(s.l.)x}\n";
+    type FlagCase<'a> = (&'a [char], Option<(char, &'a str)>, &'a str);
+    let expected: &[FlagCase] = &[
+        (&['l'], Some(('.', "$COLUMNS-${#ldisp}-1")), ""),
+        (&['l'], Some((':', "10::0")), "x"),
+        (&['l'], Some(('[', "8][*")), "x"),
+        (&['U', 'j'], Some(('<', ",")), "a"),
+        (&['@', 'I'], Some((':', "2")), "a"),
+        (&['g'], Some((':', "")), "x"),
+        (&['s'], Some(('.', "l")), "x"),
+    ];
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    let command = expect_simple(&output.file.body[0]);
+    for (word, (names, argument, target)) in command.args.iter().zip(expected) {
+        let ParameterExpansionSyntax::Zsh(syntax) = &expect_parameter(word).syntax else {
+            panic!("expected zsh parameter syntax");
+        };
+        let flags = syntax
+            .modifiers
+            .iter()
+            .map(|modifier| modifier.name)
+            .collect::<Vec<_>>();
+        assert_eq!(flags, *names, "{}", word.span.slice(source));
+        let last = syntax.modifiers.last().expect("expected a flag");
+        assert_eq!(
+            last.argument_delimiter
+                .zip(last.argument.as_ref())
+                .map(|(delimiter, argument)| (delimiter, argument.slice(source))),
+            *argument
+        );
+        let target_name = match &syntax.target {
+            ZshExpansionTarget::Reference(reference) => reference.name.as_str(),
+            _ => "",
+        };
+        assert_eq!(target_name, *target, "{}", word.span.slice(source));
+    }
+
+    let names = collect_bourne_parameter_names_in_flags(&command.args[0]);
+    assert_eq!(names, ["ldisp"]);
+}
+
+fn collect_bourne_parameter_names_in_flags(word: &Word) -> Vec<String> {
+    let ParameterExpansionSyntax::Zsh(syntax) = &expect_parameter(word).syntax else {
+        panic!("expected zsh parameter syntax");
+    };
+    let mut names = Vec::new();
+    for modifier in &syntax.modifiers {
+        if let Some(argument) = modifier.argument_word_ast() {
+            collect_bourne_parameter_names(&argument.parts, &mut names);
+        }
+    }
+    names
+}
+
+#[test]
 fn test_zsh_parameter_word_target_preserves_non_reference_target_text() {
     let source = "print ${^$(pidof zsh):#$$}\n";
     let output = Parser::with_dialect(source, ShellDialect::Zsh)
@@ -421,10 +480,18 @@ fn test_zsh_bare_dollar_prefix_flag_parses_as_parameter_word() {
     let ParameterExpansionSyntax::Zsh(probe) = &probe.syntax else {
         panic!("expected zsh parameter syntax");
     };
+    assert_eq!(
+        probe
+            .modifiers
+            .iter()
+            .map(|modifier| modifier.name)
+            .collect::<Vec<_>>(),
+        vec!['=', '+']
+    );
     let ZshExpansionTarget::Reference(reference) = &probe.target else {
         panic!("expected probe target reference");
     };
-    assert_eq!(reference.name.as_str(), "+ice");
+    assert_eq!(reference.name.as_str(), "ice");
     expect_subscript(reference, source, "extract");
 }
 
@@ -729,6 +796,151 @@ fn test_zsh_additional_upstream_parameter_examples_parse() {
     let command = expect_simple(&output.file.body[0]);
     assert_eq!(command.args.len(), 1);
     assert_eq!(command.args[0].render(source), "${array[(i)pattern]}");
+}
+
+#[test]
+fn test_zsh_unbraced_subscript_flags_stay_in_one_word() {
+    let source = "print $argv[(I)--] $a[(s: :)1] $a[(I)x][(i)y] $#argv[(r)x]\n";
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    assert_eq!(output.file.body.len(), 1);
+    let command = expect_simple(&output.file.body[0]);
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|arg| arg.span.slice(source))
+            .collect::<Vec<_>>(),
+        vec![
+            "$argv[(I)--]",
+            "$a[(s: :)1]",
+            "$a[(I)x][(i)y]",
+            "$#argv[(r)x]"
+        ]
+    );
+
+    let reference = expect_array_access(&command.args[0]);
+    assert_eq!(reference.name.as_str(), "argv");
+    expect_subscript(reference, source, "(I)--");
+    expect_subscript(expect_array_access(&command.args[1]), source, "(s: :)1");
+}
+
+#[test]
+fn test_braced_chained_subscripts_stay_in_one_expansion() {
+    let source = "print ${a[x][y]} ${arr[2][1,3]} ${h[k][(w)1]} ${a[2][2][1]} ${#a[1][2]} \
+                  ${+a[1][2]} ${a[1][2]:-d} ${(U)a[1][2]} ${a[$i][${#j}]} ${${a}[2][3]}\n";
+    let expected: &[(&str, Option<&str>, &[&str])] = &[
+        ("${a[x][y]}", Some("x"), &["y"]),
+        ("${arr[2][1,3]}", Some("2"), &["1,3"]),
+        ("${h[k][(w)1]}", Some("k"), &["(w)1"]),
+        ("${a[2][2][1]}", Some("2"), &["2", "1"]),
+        ("${#a[1][2]}", Some("1"), &["2"]),
+        ("${+a[1][2]}", Some("1"), &["2"]),
+        ("${a[1][2]:-d}", Some("1"), &["2"]),
+        ("${(U)a[1][2]}", Some("1"), &["2"]),
+        ("${a[$i][${#j}]}", Some("$i"), &["${#j}"]),
+        ("${${a}[2][3]}", None, &["2", "3"]),
+    ];
+    for dialect in [ShellDialect::Zsh, ShellDialect::Bash] {
+        let output = Parser::with_dialect(source, dialect).parse().unwrap();
+        let command = expect_simple(&output.file.body[0]);
+        // bash has no `${${...}}` nesting, so it only shares the plain-name forms.
+        let compared = if dialect == ShellDialect::Zsh {
+            expected
+        } else {
+            &expected[..expected.len() - 1]
+        };
+        for (word, (text, first, chained)) in command.args.iter().zip(compared) {
+            assert_eq!(word.span.slice(source), *text, "{dialect:?}");
+            let ParameterExpansionSyntax::Zsh(syntax) = &expect_parameter(word).syntax else {
+                panic!("expected zsh parameter syntax for {text}");
+            };
+            match (&syntax.target, first) {
+                (ZshExpansionTarget::Reference(reference), Some(first)) => {
+                    expect_subscript(reference, source, first);
+                }
+                (ZshExpansionTarget::Nested(_), None) => {}
+                (target, _) => panic!("unexpected target {target:?} for {text}"),
+            }
+            let chained_texts = syntax
+                .chained_subscripts
+                .iter()
+                .map(|subscript| subscript.syntax_text(source))
+                .collect::<Vec<_>>();
+            assert_eq!(chained_texts, *chained, "{dialect:?} {text}");
+        }
+    }
+
+    let unbraced = "print $a[2][1,3]\n";
+    let output = Parser::with_dialect(unbraced, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    let command = expect_simple(&output.file.body[0]);
+    let reference =
+        array_access_reference(&command.args[0].parts[0].kind).expect("expected array access");
+    expect_subscript(reference, unbraced, "2");
+    assert_eq!(
+        top_level_part_slices(&command.args[0], unbraced),
+        ["$a[2]", "[1,3]"]
+    );
+}
+
+#[test]
+fn test_zsh_unbraced_subscript_flags_in_assignment_value_and_nested_subscript() {
+    let source = "x=$fpath[(r)*zsh*]\nprint $a[$b[(i)x]]\n";
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    assert_eq!(output.file.body.len(), 2);
+
+    let assignment = &expect_simple(&output.file.body[0]).assignments[0];
+    assert_eq!(assignment.target.name.as_str(), "x");
+    let AssignmentValue::Scalar(value) = &assignment.value else {
+        panic!("expected scalar assignment value");
+    };
+    let reference = expect_array_access(value);
+    assert_eq!(reference.name.as_str(), "fpath");
+    expect_subscript(reference, source, "(r)*zsh*");
+
+    let command = expect_simple(&output.file.body[1]);
+    let outer = expect_array_access(&command.args[0]);
+    assert_eq!(outer.name.as_str(), "a");
+    expect_subscript(outer, source, "$b[(i)x]");
+}
+
+#[test]
+fn test_zsh_command_substitution_target_hides_operation_characters() {
+    let source = "print \"${(@f)$(ps 2>/dev/null)}\" ${(@)$(cmd ${l:-}b)}\n";
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    let command = expect_simple(&output.file.body[0]);
+
+    let first = &command.args[0];
+    let WordPart::DoubleQuoted { parts, .. } = &first.parts[0].kind else {
+        panic!("expected double-quoted word");
+    };
+    let WordPart::Parameter(first) = &parts[0].kind else {
+        panic!("expected parameter part");
+    };
+    let second = expect_parameter(&command.args[1]);
+
+    for (parameter, expected_inner) in [(first.as_ref(), "ps 2>/dev/null"), (second, "cmd ${l:-}b")]
+    {
+        let ParameterExpansionSyntax::Zsh(syntax) = &parameter.syntax else {
+            panic!("expected zsh parameter syntax");
+        };
+        assert!(syntax.operation.is_none());
+        let ZshExpansionTarget::Word(word) = &syntax.target else {
+            panic!("expected command substitution target");
+        };
+        let WordPart::CommandSubstitution { body, .. } = &word.parts[0].kind else {
+            panic!("expected command substitution");
+        };
+        assert_eq!(body.span.slice(source), expected_inner);
+        assert_eq!(body.len(), 1);
+    }
 }
 
 #[test]

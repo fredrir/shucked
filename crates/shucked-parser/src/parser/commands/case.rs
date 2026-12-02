@@ -9,17 +9,28 @@ impl<'a> Parser<'a> {
 
         // Get the word to match against
         let word = self.expect_word()?;
-        self.skip_newlines()?;
-
-        // Expect 'in'
-        self.expect_keyword(Keyword::In)?;
+        let open = if self.dialect == ShellDialect::Zsh {
+            self.skip_command_separators()?;
+            self.split_zsh_command_position_left_brace();
+            if self.at(TokenKind::LeftBrace) {
+                self.advance();
+                CaseDelimiter::Brace
+            } else {
+                self.expect_keyword(Keyword::In)?;
+                CaseDelimiter::Keyword
+            }
+        } else {
+            self.skip_newlines()?;
+            self.expect_keyword(Keyword::In)?;
+            CaseDelimiter::Keyword
+        };
         self.skip_newlines()?;
 
         // Parse case items
         let mut cases = Vec::new();
-        while !self.is_keyword(Keyword::Esac) && self.current_token.is_some() {
+        while self.current_case_close().is_none() && self.current_token.is_some() {
             self.skip_newlines()?;
-            if self.is_keyword(Keyword::Esac) {
+            if self.current_case_close().is_some() {
                 break;
             }
 
@@ -30,17 +41,14 @@ impl<'a> Parser<'a> {
                     return Err(err);
                 }
             };
-            self.skip_newlines()?;
+            self.skip_command_separators()?;
 
             // Parse commands until ;; or esac
             let body_start = self.current_span.start;
             let mut commands = Vec::new();
-            while !self.is_case_terminator()
-                && !self.is_keyword(Keyword::Esac)
-                && self.current_token.is_some()
-            {
-                commands.extend(self.parse_command_list_required()?);
-                self.skip_newlines()?;
+            while !self.case_arm_body_ends(open) {
+                commands.extend(self.parse_separated_command_list()?);
+                self.skip_command_separators()?;
             }
 
             let (terminator, terminator_span) = self.parse_case_terminator();
@@ -54,21 +62,42 @@ impl<'a> Parser<'a> {
             self.skip_newlines()?;
         }
 
-        // Expect 'esac'
-        if !self.is_keyword(Keyword::Esac) {
+        let Some(close) = self.current_case_close() else {
             self.pop_depth();
             return Err(self.error("expected 'esac'"));
-        }
+        };
         let esac_span = self.current_span;
         self.advance();
 
         self.pop_depth();
         Ok(CompoundCommand::Case(Box::new(CaseCommand {
             word,
+            open,
             cases,
+            close,
             esac_span,
-            span: start_span.merge(self.current_span),
+            span: start_span.merge(esac_span),
         })))
+    }
+
+    /// Only the brace form lets `}` end an arm that has no terminator.
+    fn case_arm_body_ends(&self, open: CaseDelimiter) -> bool {
+        let brace_closes_arm = open == CaseDelimiter::Brace && self.at(TokenKind::RightBrace);
+        self.is_case_terminator()
+            || self.is_keyword(Keyword::Esac)
+            || brace_closes_arm
+            || self.current_token.is_none()
+    }
+
+    /// `esac` closes any case; in zsh `}` does too, whichever opener was used.
+    fn current_case_close(&self) -> Option<CaseDelimiter> {
+        if self.is_keyword(Keyword::Esac) {
+            Some(CaseDelimiter::Keyword)
+        } else if self.dialect == ShellDialect::Zsh && self.at(TokenKind::RightBrace) {
+            Some(CaseDelimiter::Brace)
+        } else {
+            None
+        }
     }
 
     pub(super) fn parse_case_patterns(&mut self) -> Result<Vec<Pattern>> {
@@ -165,9 +194,15 @@ impl<'a> Parser<'a> {
             .map(|span| self.pattern_from_zsh_case_span(span))
             .collect::<Vec<_>>();
 
-        while self.current_token.is_some()
-            && self.current_span.start.offset() < delimiter_span.end.offset()
-        {
+        self.lexer
+            .mark_pattern_text_until(delimiter_span.start.offset());
+        let delimiter_end = delimiter_span.end.offset();
+        while self.current_token.is_some() && self.current_span.start.offset() < delimiter_end {
+            if self.current_span.end.offset() > delimiter_end
+                && self.relex_from_source_offset(delimiter_end)
+            {
+                break;
+            }
             self.advance();
         }
 
@@ -230,7 +265,6 @@ impl<'a> Parser<'a> {
             .peekable();
         let mut part_start = span.start;
         let mut parts = Vec::new();
-        let mut previous_char = None;
 
         while let Some(ch) = chars.peek().copied() {
             if state.escaped {
@@ -256,15 +290,7 @@ impl<'a> Parser<'a> {
                     state.in_backtick = !state.in_backtick;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
-                '[' if !state.in_single
-                    && !state.in_double
-                    && !state.in_backtick
-                    && state.bracket_depth == 0 =>
-                {
-                    state.bracket_depth += 1;
-                    Self::next_word_char_unwrap(&mut chars, &mut state.position);
-                }
-                '[' if !state.in_single && !state.in_double && !state.in_backtick => {
+                '[' if state.opens_bracket(self.input) => {
                     state.bracket_depth += 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
@@ -276,7 +302,7 @@ impl<'a> Parser<'a> {
                     state.bracket_depth -= 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
-                '{' if !state.in_single && !state.in_double && !state.in_backtick => {
+                '{' if state.opens_brace() => {
                     state.brace_depth += 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
@@ -295,7 +321,7 @@ impl<'a> Parser<'a> {
                     && state.brace_depth == 0 =>
                 {
                     let has_ksh_group_prefix =
-                        matches!(previous_char, Some('?' | '*' | '+' | '@' | '!'));
+                        matches!(state.prev_char, Some('?' | '*' | '+' | '@' | '!'));
                     let ksh_group_start = features.ksh_groups && has_ksh_group_prefix;
                     let bare_group_start =
                         features.bare_groups && (!has_ksh_group_prefix || !features.ksh_groups);
@@ -333,7 +359,7 @@ impl<'a> Parser<'a> {
                 }
             }
 
-            previous_char = Some(ch);
+            state.prev_char = Some(ch);
         }
 
         parts.push(
@@ -386,7 +412,7 @@ impl<'a> Parser<'a> {
                     state.in_backtick = !state.in_backtick;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
-                '[' if !state.in_single && !state.in_double && !state.in_backtick => {
+                '[' if state.opens_bracket(self.input) => {
                     state.bracket_depth += 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
@@ -398,7 +424,7 @@ impl<'a> Parser<'a> {
                     state.bracket_depth -= 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
-                '{' if !state.in_single && !state.in_double && !state.in_backtick => {
+                '{' if state.opens_brace() => {
                     state.brace_depth += 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
@@ -436,6 +462,8 @@ impl<'a> Parser<'a> {
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
             }
+
+            state.prev_char = Some(ch);
         }
 
         None
@@ -471,7 +499,7 @@ impl<'a> Parser<'a> {
                     state.in_backtick = !state.in_backtick;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
-                '[' if !state.in_single && !state.in_double && !state.in_backtick => {
+                '[' if state.opens_bracket(self.input) => {
                     state.bracket_depth += 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
@@ -483,7 +511,7 @@ impl<'a> Parser<'a> {
                     state.bracket_depth -= 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
-                '{' if !state.in_single && !state.in_double && !state.in_backtick => {
+                '{' if state.opens_brace() => {
                     state.brace_depth += 1;
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
@@ -520,6 +548,8 @@ impl<'a> Parser<'a> {
                     Self::next_word_char_unwrap(&mut chars, &mut state.position);
                 }
             }
+
+            state.prev_char = Some(ch);
         }
 
         None

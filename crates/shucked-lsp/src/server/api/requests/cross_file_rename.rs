@@ -239,7 +239,7 @@ fn collect_rename_spans(
             "workspace indexing is incomplete; retry after the workspace is fully indexed".into(),
         );
     }
-    if workspace.cache.current_epoch() != workspace.epoch {
+    if workspace.is_abandoned() {
         return Err("workspace state changed during rename; retry the request".into());
     }
     let Some(rename) = target.index.exact_function_rename(
@@ -312,7 +312,7 @@ fn validate_workspace_snapshot(
     index: &WorkspaceFunctionIndex,
     workspace: &WorkspaceFunctionContext,
 ) -> Result<(), String> {
-    if workspace.cache.current_epoch() != workspace.epoch {
+    if workspace.is_abandoned() {
         return Err("workspace state changed during rename; retry the request".into());
     }
     let Some(closed_files) = index.validate_closed_files(&workspace.cancellation) else {
@@ -324,7 +324,7 @@ fn validate_workspace_snapshot(
             path.display()
         ));
     }
-    if workspace.cache.current_epoch() != workspace.epoch {
+    if workspace.is_abandoned() {
         return Err("workspace state changed during rename; retry the request".into());
     }
     Ok(())

@@ -7,7 +7,9 @@ impl<'a> Parser<'a> {
         self.skip_newlines()?;
 
         // Check for -p flag (POSIX format)
+        let mut header_end = start_span.end;
         let posix_format = if self.at(TokenKind::Word) && self.current_word_str() == Some("-p") {
+            header_end = self.current_span.end;
             self.advance();
             self.skip_newlines()?;
             true
@@ -18,11 +20,14 @@ impl<'a> Parser<'a> {
         // Parse the command to time (if any)
         // time with no command is valid in bash (just outputs timing header)
         let command = self.parse_pipeline()?.map(Box::new);
+        let end = command
+            .as_ref()
+            .map_or(header_end, |command| command.span.end);
 
         Ok(CompoundCommand::Time(Box::new(TimeCommand {
             posix_format,
             command,
-            span: start_span.merge(self.current_span),
+            span: Span::from_positions(start_span.start, end),
         })))
     }
 
@@ -73,8 +78,8 @@ impl<'a> Parser<'a> {
         Ok(CompoundCommand::Coproc(Box::new(CoprocCommand {
             name,
             name_span,
+            span: start_span.merge(body.span),
             body: Box::new(body),
-            span: start_span.merge(self.current_span),
         })))
     }
 
@@ -118,8 +123,12 @@ impl<'a> Parser<'a> {
     /// Parse a subshell (commands in parentheses)
     pub(super) fn parse_subshell(&mut self) -> Result<CompoundCommand> {
         self.push_depth()?;
+        let left_paren_span = self.current_span;
         self.advance(); // consume '('
         self.skip_newlines()?;
+        if self.dialect.features().zsh_empty_bodies {
+            self.skip_command_separators()?;
+        }
 
         let body_start = self.current_span.start;
         let mut commands = Vec::new();
@@ -134,24 +143,33 @@ impl<'a> Parser<'a> {
             ) {
                 break;
             }
-            commands.extend(self.parse_command_list_required()?);
+            commands.extend(self.parse_separated_command_list()?);
         }
 
-        if self.at(TokenKind::DoubleRightParen) {
+        if commands.is_empty() && !self.dialect.features().zsh_empty_bodies {
+            self.pop_depth();
+            return Err(self.error("syntax error: empty subshell"));
+        }
+
+        let body_end = self.current_span.start;
+        let right_paren_span = if self.at(TokenKind::DoubleRightParen) {
             // `))` at end of nested subshells: consume as single `)`, leave `)` for parent
             self.set_current_kind(TokenKind::RightParen, self.current_span);
+            self.current_span.leading_keyword(")")
         } else if !self.at(TokenKind::RightParen) {
             self.pop_depth();
             return Err(Error::parse("expected ')' to close subshell".to_string()));
         } else {
+            let span = self.current_span;
             self.advance(); // consume ')'
-        }
+            span
+        };
 
         self.pop_depth();
-        Ok(CompoundCommand::Subshell(Self::stmt_seq_with_span(
-            Span::from_positions(body_start, self.current_span.start),
-            commands,
-        )))
+        Ok(CompoundCommand::Subshell(SubshellCommand {
+            body: Self::stmt_seq_with_span(Span::from_positions(body_start, body_end), commands),
+            span: Span::from_positions(left_paren_span.start, right_paren_span.end),
+        }))
     }
 
     /// Parse a brace group
@@ -199,7 +217,13 @@ impl<'a> Parser<'a> {
                 always_right_brace_span,
             )
         } else {
-            (CompoundCommand::BraceGroup(body), right_brace_span)
+            (
+                CompoundCommand::BraceGroup(BraceGroupCommand {
+                    body,
+                    span: left_brace_span.merge(right_brace_span),
+                }),
+                right_brace_span,
+            )
         };
 
         self.pop_depth();
@@ -224,7 +248,7 @@ impl<'a> Parser<'a> {
             if self.at(TokenKind::RightBrace) {
                 break;
             }
-            commands.extend(self.parse_command_list_required()?);
+            commands.extend(self.parse_separated_command_list()?);
         }
 
         if !self.at(TokenKind::RightBrace) {
@@ -235,9 +259,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        if commands.is_empty()
-            && !(self.dialect == ShellDialect::Zsh && matches!(context, BraceBodyContext::Function))
-        {
+        if commands.is_empty() && !self.dialect.features().zsh_empty_bodies {
             self.brace_body_stack.pop();
             self.brace_group_depth -= 1;
             return Err(self.error(empty_error));
@@ -247,6 +269,11 @@ impl<'a> Parser<'a> {
         self.advance();
         self.brace_body_stack.pop();
         self.brace_group_depth -= 1;
+        let body_start = if commands.is_empty() {
+            left_brace_span.end
+        } else {
+            body_start
+        };
         Ok((
             Self::stmt_seq_with_span(
                 Span::from_positions(body_start, right_brace_span.start),
@@ -284,9 +311,7 @@ impl<'a> Parser<'a> {
                     && !stmts.is_empty()
                     && self.current_brace_starts_zsh_if_body_fact())
                 .then_some(self.current_span);
-                if self.is_keyword(Keyword::Then)
-                    || (allow_brace_body && !stmts.is_empty() && self.at(TokenKind::LeftBrace))
-                {
+                if self.is_keyword(Keyword::Then) {
                     if let Some(span) = brace_if_span {
                         self.record_zsh_brace_if_span(span);
                     }
@@ -300,9 +325,11 @@ impl<'a> Parser<'a> {
 
             if self.is_keyword(Keyword::Then)
                 || (allow_brace_body
-                    && !stmts.is_empty()
+                    && self.zsh_short_loops_enabled()
+                    && self.follows_delimited_command_on_line(&stmts)
                     && (self.at(TokenKind::LeftBrace)
-                        || self.current_token_is_compact_zsh_brace_body()))
+                        || self.current_word_opens_zsh_brace_body()
+                        || self.current_token_starts_command()))
             {
                 break;
             }
@@ -311,12 +338,31 @@ impl<'a> Parser<'a> {
                 break;
             }
 
-            let command_stmts = self.parse_command_list_required()?;
-            self.apply_stmt_list_effects(&command_stmts);
-            stmts.extend(command_stmts);
+            stmts.extend(self.parse_condition_command_list(!allow_brace_body)?);
         }
 
+        self.require_condition(&stmts)?;
         Ok(stmts)
+    }
+
+    fn parse_condition_command_list(&mut self, note_brace_if: bool) -> Result<Vec<Stmt>> {
+        let command_stmts = self.parse_command_list_required()?;
+        self.apply_stmt_list_effects(&command_stmts);
+        if self.dialect != ShellDialect::Zsh {
+            if note_brace_if && self.current_brace_starts_zsh_if_body_fact() {
+                self.record_zsh_brace_if_span(self.current_span);
+            }
+            self.require_separator_after(&command_stmts)?;
+        }
+        Ok(command_stmts)
+    }
+
+    /// Only zsh lets `if` and `while` run an empty condition.
+    fn require_condition(&self, stmts: &[Stmt]) -> Result<()> {
+        if stmts.is_empty() && !self.dialect.features().zsh_empty_bodies {
+            return Err(self.error("syntax error: empty condition"));
+        }
+        Ok(())
     }
 
     pub(super) fn current_brace_starts_zsh_if_body_fact(&mut self) -> bool {
@@ -353,26 +399,109 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_newlines()?;
 
+            if stmts.is_empty()
+                && self.at(TokenKind::Semicolon)
+                && self.dialect.features().zsh_empty_bodies
+            {
+                self.advance();
+                continue;
+            }
+
             if self.is_keyword(Keyword::Do)
                 || (allow_brace_body
                     && !stmts.is_empty()
-                    && (self.at(TokenKind::LeftBrace)
-                        || self.current_token_is_compact_zsh_brace_body())
+                    && (self.at(TokenKind::LeftBrace) || self.current_word_opens_zsh_brace_body())
                     && self.current_brace_starts_zsh_loop_body_fact())
             {
                 break;
             }
 
-            if self.current_token.is_none() {
+            if self.current_token.is_none() || self.zsh_loop_condition_ends(&stmts) {
                 break;
             }
 
-            let command_stmts = self.parse_command_list_required()?;
-            self.apply_stmt_list_effects(&command_stmts);
-            stmts.extend(command_stmts);
+            stmts.extend(self.parse_condition_command_list(false)?);
         }
 
+        self.require_condition(&stmts)?;
         Ok(stmts)
+    }
+
+    /// With SHORT_LOOPS a zsh loop condition stops before a command glued to a delimited command,
+    /// which is the loop body, and before a token that cannot start a command.
+    fn zsh_loop_condition_ends(&self, stmts: &[Stmt]) -> bool {
+        if self.dialect != ShellDialect::Zsh || !self.zsh_short_loops_enabled() {
+            return false;
+        }
+        !self.current_token_starts_command() && !self.at(TokenKind::Semicolon)
+            || self.current_token_starts_command() && self.follows_delimited_command_on_line(stmts)
+    }
+
+    /// Whether the current token sits on the same line as a delimited command ending `stmts`.
+    pub(super) fn follows_delimited_command_on_line(&self, stmts: &[Stmt]) -> bool {
+        stmts.last().is_some_and(|stmt| {
+            stmt.terminator.is_none()
+                && !self
+                    .input
+                    .get(stmt.span.end.offset()..self.current_span.start.offset())
+                    .is_none_or(|gap| gap.contains('\n'))
+                && matches!(
+                    &stmt.command,
+                    AstCommand::Compound(
+                        CompoundCommand::Subshell(_)
+                            | CompoundCommand::BraceGroup(_)
+                            | CompoundCommand::Conditional(_)
+                            | CompoundCommand::Arithmetic(_)
+                    )
+                )
+        })
+    }
+
+    /// zsh's short loop body: one sublist after a delimited condition, or nothing when the
+    /// condition runs into the end of the enclosing list.
+    pub(super) fn parse_zsh_short_loop_body(
+        &mut self,
+        condition: &StmtSeq,
+    ) -> Result<Option<StmtSeq>> {
+        if self.dialect != ShellDialect::Zsh
+            || !self.zsh_short_loops_enabled()
+            || self.is_keyword(Keyword::Do)
+        {
+            return Ok(None);
+        }
+        if self.current_token_starts_command() {
+            if !self.follows_delimited_command_on_line(condition.as_slice()) {
+                return Ok(None);
+            }
+            let stmt = self.parse_sublist()?;
+            return Ok(Some(Self::stmt_seq_with_span(stmt.span, vec![stmt])));
+        }
+        let at = self.current_span.start;
+        Ok(Some(Self::stmt_seq_with_span(
+            Span::from_positions(at, at),
+            Vec::new(),
+        )))
+    }
+
+    /// Pipelines joined by `&&` and `||`, leaving any `;` or `&` to the enclosing list.
+    pub(super) fn parse_sublist(&mut self) -> Result<Stmt> {
+        let mut stmt = self
+            .parse_pipeline()?
+            .ok_or_else(|| self.error("expected command"))?;
+        loop {
+            let op = match self.current_token_kind {
+                Some(TokenKind::And) => BinaryOp::And,
+                Some(TokenKind::Or) => BinaryOp::Or,
+                _ => return Ok(stmt),
+            };
+            let operator_span = self.current_span;
+            self.advance();
+            self.skip_newlines()?;
+            let right = self
+                .parse_pipeline()?
+                .ok_or_else(|| self.error("expected command"))?;
+            stmt = Self::binary_stmt(stmt, op, operator_span, right);
+        }
     }
 
     pub(super) fn current_brace_starts_zsh_loop_body_fact(&mut self) -> bool {
@@ -396,9 +525,12 @@ impl<'a> Parser<'a> {
         !reaches_do
     }
 
-    pub(super) fn current_token_is_compact_zsh_brace_body(&mut self) -> bool {
-        self.current_source_like_word_text()
-            .is_some_and(|text| text.starts_with('{') && text.ends_with('}'))
+    /// zsh reads a word glued to a leading `{` as the brace that opens a group or body.
+    pub(super) fn current_word_opens_zsh_brace_body(&self) -> bool {
+        self.dialect == ShellDialect::Zsh
+            && self.at(TokenKind::Word)
+            && self.input[self.current_span.start.offset()..].starts_with('{')
+            && self.zsh_brace_bodies_enabled()
     }
 
     pub(super) fn peek_zsh_always_span(&mut self) -> Option<Span> {
@@ -418,201 +550,9 @@ impl<'a> Parser<'a> {
         result
     }
 
-    pub(super) fn has_recorded_comment_between(
-        &self,
-        start_offset: usize,
-        end_offset: usize,
-    ) -> bool {
-        self.comments.iter().any(|comment| {
-            let comment_start = usize::from(comment.range.start());
-            comment_start >= start_offset && comment_start < end_offset
-        })
-    }
-
-    pub(super) fn rebase_nested_parse_error(&self, error: Error, base: Position) -> Error {
-        let Error::Parse {
-            message,
-            line,
-            column,
-        } = error;
-
-        if line == 0 {
-            return Error::parse(message);
-        }
-
-        let rebased_line = base.line() + line.saturating_sub(1);
-        let rebased_column = if line == 1 {
-            base.column() + column.saturating_sub(1)
-        } else {
-            column
-        };
-
-        Error::parse_at(message, rebased_line, rebased_column)
-    }
-
-    pub(super) fn try_parse_compact_function_brace_body(
-        &mut self,
-    ) -> Result<Option<CompoundCommand>> {
-        if self.dialect != ShellDialect::Zsh
-            || !self.zsh_short_loops_enabled()
-            || !self.at_word_like()
-        {
-            return Ok(None);
-        }
-
-        let Some(body_text) = self.current_source_like_word_text() else {
-            return Ok(None);
-        };
-        let body_text = body_text.into_owned();
-        let Some(inner) = body_text
-            .strip_prefix('{')
-            .and_then(|body| body.strip_suffix('}'))
-        else {
-            return Ok(None);
-        };
-
-        if !inner.is_empty()
-            && !inner.chars().any(|ch| {
-                matches!(
-                    ch,
-                    ' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | '$' | '"' | '\'' | '(' | ')'
-                )
-            })
-        {
-            return Ok(None);
-        }
-
-        let nested_profile = self
-            .current_zsh_options()
-            .cloned()
-            .map(|options| ShellProfile::with_zsh_options(self.dialect, options))
-            .unwrap_or_else(|| self.shell_profile.clone());
-        let mut nested =
-            Parser::with_limits_and_profile(inner, self.max_depth, self.max_fuel, nested_profile);
-        nested.aliases = self.aliases.clone();
-        nested.expand_aliases = self.expand_aliases;
-        nested.preserve_alias_words = self.preserve_alias_words;
-        nested.expand_next_word = self.expand_next_word;
-
-        let inner_start = self.current_span.start.advanced_by("{");
-        let mut output = nested.parse();
-        if output.is_err() {
-            return Err(self.rebase_nested_parse_error(output.strict_error(), inner_start));
-        }
-        Self::rebase_stmt_seq(&mut output.file.body, inner_start);
-        self.advance();
-        Ok(Some(CompoundCommand::BraceGroup(output.file.body)))
-    }
-
-    pub(super) fn try_parse_compact_zsh_brace_body(
-        &mut self,
-        context: BraceBodyContext,
-    ) -> Result<Option<(StmtSeq, Span, Span)>> {
-        if self.dialect != ShellDialect::Zsh
-            || !self.zsh_brace_bodies_enabled()
-            || !self.at_word_like()
-        {
-            return Ok(None);
-        }
-
-        let Some(body_text) = self.current_source_like_word_text() else {
-            return Ok(None);
-        };
-        let body_text = body_text.into_owned();
-        let Some(inner) = body_text
-            .strip_prefix('{')
-            .and_then(|body| body.strip_suffix('}'))
-        else {
-            return Ok(None);
-        };
-
-        if !inner.is_empty()
-            && !inner.chars().any(|ch| {
-                matches!(
-                    ch,
-                    ' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | '$' | '"' | '\'' | '(' | ')'
-                )
-            })
-        {
-            return Ok(None);
-        }
-
-        let nested_profile = self
-            .current_zsh_options()
-            .cloned()
-            .map(|options| ShellProfile::with_zsh_options(self.dialect, options))
-            .unwrap_or_else(|| self.shell_profile.clone());
-        let mut nested =
-            Parser::with_limits_and_profile(inner, self.max_depth, self.max_fuel, nested_profile);
-        nested.aliases = self.aliases.clone();
-        nested.expand_aliases = self.expand_aliases;
-        nested.preserve_alias_words = self.preserve_alias_words;
-        nested.expand_next_word = self.expand_next_word;
-
-        let word_span = self.current_span;
-        let inner_start = word_span.start.advanced_by("{");
-        let mut output = nested.parse();
-        if output.is_err() {
-            return Err(self.rebase_nested_parse_error(output.strict_error(), inner_start));
-        }
-        Self::rebase_stmt_seq(&mut output.file.body, inner_start);
-
-        let left_brace_span = Span::from_positions(word_span.start, inner_start);
-        let right_brace_start = word_span
-            .start
-            .advanced_by(&body_text[..body_text.len() - 1]);
-        let right_brace_span = Span::from_positions(right_brace_start, word_span.end);
-        let body = Self::stmt_seq_with_span(
-            Span::from_positions(inner_start, right_brace_start),
-            output.file.body.stmts,
-        );
-
-        if body.is_empty()
-            && !(self.dialect == ShellDialect::Zsh && matches!(context, BraceBodyContext::Function))
-        {
-            let message = match context {
-                BraceBodyContext::Function => "syntax error: empty brace group",
-                BraceBodyContext::IfClause => "syntax error: empty then clause",
-                BraceBodyContext::Ordinary => "syntax error: empty brace group",
-            };
-            return Err(self.error(message));
-        }
-
-        self.advance();
-        Ok(Some((body, left_brace_span, right_brace_span)))
-    }
-
-    pub(super) fn should_consume_right_brace_as_literal_argument(
-        &mut self,
-        next_kind_after_right_brace: Option<TokenKind>,
-    ) -> bool {
-        if !self.current_token_has_leading_whitespace() {
-            return false;
-        }
-
-        if self.brace_group_depth == 0 {
-            return true;
-        }
-
-        if self.dialect != ShellDialect::Zsh {
-            return true;
-        }
-
-        next_kind_after_right_brace == Some(TokenKind::Semicolon)
-            && self.current_token_is_tight_to_next_token()
-            && self.next_token_after_tight_semicolon_is(TokenKind::RightBrace)
-    }
-
-    pub(super) fn next_token_after_tight_semicolon_is(&mut self, expected: TokenKind) -> bool {
-        let checkpoint = self.checkpoint();
-        self.advance();
-        if !self.at(TokenKind::Semicolon) {
-            self.restore(checkpoint);
-            return false;
-        }
-        self.advance();
-        let result = self.at(expected);
-        self.restore(checkpoint);
-        result
+    /// A standalone `}` after a command word is plain text unless zsh treats `}` as a closer anywhere.
+    pub(in crate::parser) fn right_brace_argument_is_literal(&self) -> bool {
+        self.dialect != ShellDialect::Zsh
+            || !self.brace_syntax_enabled_at(self.current_span.start.offset())
     }
 }

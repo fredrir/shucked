@@ -336,7 +336,15 @@ impl<'a> Parser<'a> {
         }
 
         fn mark_brace_ccl_content(stack: &mut [Candidate], state: Option<QuoteState>) {
-            if let Some(candidate_index) = last_active_candidate_index(stack, state) {
+            // Quoted text inside an unquoted brace still supplies characters to it.
+            let candidate_index = last_active_candidate_index(stack, state).or_else(|| {
+                state.and_then(|_| {
+                    stack.iter().rposition(|candidate| {
+                        matches!(candidate.quote_context, BraceQuoteContext::Unquoted)
+                    })
+                })
+            });
+            if let Some(candidate_index) = candidate_index {
                 stack[candidate_index].has_brace_ccl_content = true;
             }
         }

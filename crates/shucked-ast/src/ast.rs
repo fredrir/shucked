@@ -179,7 +179,7 @@ pub struct StmtSeq {
     pub stmts: Vec<Stmt>,
     /// Comments after the final statement and before the enclosing terminator.
     pub trailing_comments: Vec<Comment>,
-    /// Source span covering the full sequence.
+    /// First statement start through last statement end; zero-length at the closing token when empty.
     pub span: Span,
 }
 
@@ -247,6 +247,9 @@ pub enum BackgroundOperator {
 pub struct Stmt {
     /// Own-line comments immediately preceding this statement.
     pub leading_comments: Vec<Comment>,
+    /// Comments inside this statement's span that no nested statement or sequence owns,
+    /// such as comments between array elements or inside a multi-line `[[ ]]`.
+    pub interior_comments: Vec<Comment>,
     /// The statement payload.
     pub command: Command,
     /// Whether this statement was prefixed with `!`.
@@ -259,7 +262,7 @@ pub struct Stmt {
     pub terminator_span: Option<Span>,
     /// Trailing inline comment on the statement line.
     pub inline_comment: Option<Comment>,
-    /// Source span of the full statement.
+    /// First token (including `!` and prefix redirects) through last token, excluding terminator and heredoc bodies.
     pub span: Span,
 }
 
@@ -292,7 +295,7 @@ pub enum Command {
 /// A simple command with arguments.
 #[derive(Debug, Clone)]
 pub struct SimpleCommand {
-    /// Command name
+    /// Command name; empty with a zero-length span at the command end when there is no name word.
     pub name: Word,
     /// Command arguments
     pub args: Vec<Word>,
@@ -302,6 +305,13 @@ pub struct SimpleCommand {
     pub arithmetic_args: Box<[ArithmeticArg]>,
     /// Source span of this command
     pub span: Span,
+}
+
+impl SimpleCommand {
+    /// Whether a command name word is present, as opposed to an assignment- or redirect-only command.
+    pub fn has_name(&self) -> bool {
+        self.name.span.start.offset() != self.name.span.end.offset()
+    }
 }
 
 /// A `let` operand parsed as arithmetic.
@@ -547,9 +557,9 @@ pub enum CompoundCommand {
     /// Select loop
     Select(Box<SelectCommand>),
     /// Subshell (commands in parentheses)
-    Subshell(StmtSeq),
+    Subshell(SubshellCommand),
     /// Brace group
-    BraceGroup(StmtSeq),
+    BraceGroup(BraceGroupCommand),
     /// Arithmetic command ((expression))
     Arithmetic(Box<ArithmeticCommand>),
     /// Time command - measure execution time
@@ -560,6 +570,42 @@ pub enum CompoundCommand {
     Coproc(Box<CoprocCommand>),
     /// Zsh always/finally-style cleanup block.
     Always(Box<AlwaysCommand>),
+}
+
+/// Subshell `( ... )`.
+#[derive(Debug, Clone)]
+pub struct SubshellCommand {
+    pub body: StmtSeq,
+    /// Source span from `(` through `)`.
+    pub span: Span,
+}
+
+impl SubshellCommand {
+    pub fn left_paren_span(&self) -> Span {
+        self.span.leading_keyword("(")
+    }
+
+    pub fn right_paren_span(&self) -> Span {
+        self.span.trailing_keyword(")")
+    }
+}
+
+/// Brace group `{ ...; }`.
+#[derive(Debug, Clone)]
+pub struct BraceGroupCommand {
+    pub body: StmtSeq,
+    /// Source span from `{` through `}`.
+    pub span: Span,
+}
+
+impl BraceGroupCommand {
+    pub fn left_brace_span(&self) -> Span {
+        self.span.leading_keyword("{")
+    }
+
+    pub fn right_brace_span(&self) -> Span {
+        self.span.trailing_keyword("}")
+    }
 }
 
 /// Coprocess command - runs a command with bidirectional communication.
@@ -625,6 +671,7 @@ pub enum ConditionalExpr {
     Pattern(Pattern),
     Regex(Word),
     VarRef(Box<VarRef>),
+    Module(ConditionalModuleExpr),
 }
 
 impl ConditionalExpr {
@@ -637,8 +684,29 @@ impl ConditionalExpr {
             Self::Word(word) | Self::Regex(word) => word.span,
             Self::Pattern(pattern) => pattern.span,
             Self::VarRef(var_ref) => var_ref.span,
+            Self::Module(expr) => expr.span,
         }
     }
+}
+
+/// A zsh module condition such as `-prefix 1 x` or `a -pcre-match b`.
+#[derive(Debug, Clone)]
+pub struct ConditionalModuleExpr {
+    /// Condition name including its leading `-`.
+    pub name: Word,
+    /// Operands in source order.
+    pub operands: Vec<Word>,
+    pub form: ConditionalModuleForm,
+    pub span: Span,
+}
+
+/// Placement of a module condition name relative to its operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionalModuleForm {
+    /// `-name operand...`
+    Prefix,
+    /// `left -name right`
+    Infix,
 }
 
 /// A binary `[[ ... ]]` expression like `a == b` or `x && y`.
@@ -800,8 +868,40 @@ pub struct IfCommand {
     pub elif_branches: Vec<(StmtSeq, StmtSeq)>,
     pub else_branch: Option<StmtSeq>,
     pub syntax: IfSyntax,
+    /// Body spelling of each branch (then, elifs, else) when `syntax` is `Mixed`; empty otherwise.
+    pub branch_syntax: Vec<IfBranchSyntax>,
     /// Source span of this command
     pub span: Span,
+}
+
+impl IfCommand {
+    /// The `fi` or final `}` that closes this command; zsh's short last branch has none.
+    pub fn close_span(&self) -> Option<Span> {
+        match self.syntax {
+            IfSyntax::ThenFi { fi_span, .. } => Some(fi_span),
+            IfSyntax::Brace { .. } => Some(self.span.trailing_keyword("}")),
+            IfSyntax::Mixed { fi_span } => fi_span.or_else(|| match self.branch_syntax.last() {
+                Some(IfBranchSyntax::Brace {
+                    right_brace_span, ..
+                }) => Some(*right_brace_span),
+                _ => None,
+            }),
+        }
+    }
+}
+
+/// Body spelling of one `if` branch; zsh lets each branch pick its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfBranchSyntax {
+    Then {
+        then_span: Span,
+    },
+    Brace {
+        left_brace_span: Span,
+        right_brace_span: Span,
+    },
+    /// zsh's short form: one sublist straight after a delimited condition.
+    Short,
 }
 
 /// Surface syntax preserved for an `if` command.
@@ -810,6 +910,10 @@ pub enum IfSyntax {
     ThenFi {
         then_span: Span,
         fi_span: Span,
+    },
+    /// zsh branches that mix `then`, brace and short bodies; see `IfCommand::branch_syntax`.
+    Mixed {
+        fi_span: Option<Span>,
     },
     Brace {
         left_brace_span: Span,
@@ -899,8 +1003,8 @@ pub enum RepeatSyntax {
 /// Zsh foreach loop.
 #[derive(Debug, Clone)]
 pub struct ForeachCommand {
-    pub variable: Name,
-    pub variable_span: Span,
+    /// zsh assigns the words to several loop variables in turn, as in `foreach a b (1 2 3 4)`.
+    pub targets: Vec<ForTarget>,
     pub words: Vec<Word>,
     pub body: StmtSeq,
     pub syntax: ForeachSyntax,
@@ -917,11 +1021,30 @@ pub enum ForeachSyntax {
         left_brace_span: Span,
         right_brace_span: Span,
     },
+    ParenDoDone {
+        left_paren_span: Span,
+        right_paren_span: Span,
+        do_span: Span,
+        done_span: Span,
+    },
+    /// `foreach name (words) list end`
+    ParenEnd {
+        left_paren_span: Span,
+        right_paren_span: Span,
+        end_span: Span,
+    },
     InDoDone {
         in_span: Span,
         do_span: Span,
         done_span: Span,
     },
+    InBrace {
+        in_span: Span,
+        left_brace_span: Span,
+        right_brace_span: Span,
+    },
+    /// `foreach name in words; list end`
+    InEnd { in_span: Span, end_span: Span },
 }
 
 /// Select loop.
@@ -931,7 +1054,8 @@ pub struct SelectCommand {
     pub variable_span: Span,
     pub words: Vec<Word>,
     pub body: StmtSeq,
-    pub done_span: Span,
+    /// `None` for zsh's `{ list }` and short bodies.
+    pub done_span: Option<Span>,
     /// Source span of this command
     pub span: Span,
 }
@@ -1120,10 +1244,25 @@ pub struct UntilCommand {
 #[derive(Debug, Clone)]
 pub struct CaseCommand {
     pub word: Word,
+    /// `in`, or `{` in zsh's alternate form.
+    pub open: CaseDelimiter,
     pub cases: Vec<CaseItem>,
+    /// `esac`, or `}` in zsh's alternate form; zsh takes either closer after either opener.
+    pub close: CaseDelimiter,
+    /// Span of the closing `esac` or `}`.
     pub esac_span: Span,
     /// Source span of this command
     pub span: Span,
+}
+
+/// Spelling of a case command's opening or closing delimiter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaseDelimiter {
+    /// `in` or `esac`
+    #[default]
+    Keyword,
+    /// `{` or `}`
+    Brace,
 }
 
 /// Terminator for a case item.
@@ -1418,9 +1557,18 @@ impl BourneParameterExpansion {
 #[derive(Debug, Clone)]
 pub struct ZshParameterExpansion {
     pub target: ZshExpansionTarget,
+    /// Further subscripts applied in turn to the target's value, as in `${a[2][1,3]}`.
+    pub chained_subscripts: Vec<Subscript>,
     pub modifiers: Vec<ZshModifier>,
     pub length_prefix: Option<Span>,
     pub operation: Option<ZshExpansionOperation>,
+}
+
+impl ZshParameterExpansion {
+    /// Whether this is a `${+name}` set test, which reads only whether `name` is set.
+    pub fn is_set_test(&self) -> bool {
+        self.modifiers.iter().any(|modifier| modifier.name == '+')
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1877,8 +2025,9 @@ impl Word {
             return Ok(());
         }
 
-        for (part, span) in self.parts_with_spans() {
-            fmt_word_part_with_source_mode(f, part, span, source, mode)?;
+        let last_index = self.parts.len().saturating_sub(1);
+        for (index, (part, span)) in self.parts_with_spans().enumerate() {
+            fmt_word_part_with_source_mode(f, part, span, source, mode, index == last_index)?;
         }
 
         Ok(())
@@ -1921,7 +2070,7 @@ pub enum StaticCommandWrapperTarget {
 /// Resolves the target index for common shell precommand wrappers.
 ///
 /// This handles wrappers shared by parsing, semantic analysis, and linter facts:
-/// `noglob`, `command`, `builtin`, and `exec`. The callback should return the
+/// `noglob`, `nocorrect`, `command`, `builtin`, and `exec`. The callback should return the
 /// already-static text for a word index, or `None` when that word is dynamic.
 pub fn static_command_wrapper_target_index<'a>(
     word_count: usize,
@@ -1931,6 +2080,9 @@ pub fn static_command_wrapper_target_index<'a>(
 ) -> StaticCommandWrapperTarget {
     let target_index = match current_name {
         "noglob" => next_word_index(word_count, current_index),
+        "nocorrect" => {
+            nocorrect_wrapper_target_index(word_count, current_index, &mut static_text_at)
+        }
         "command" => command_wrapper_target_index(word_count, current_index, &mut static_text_at),
         "builtin" => builtin_wrapper_target_index(word_count, current_index, &mut static_text_at),
         "exec" => exec_wrapper_target_index(word_count, current_index, &mut static_text_at),
@@ -2119,6 +2271,37 @@ fn first_static_command_literal_escape(bytes: &[u8]) -> Option<usize> {
 fn next_word_index(word_count: usize, current_index: usize) -> Option<usize> {
     let index = current_index + 1;
     (index < word_count).then_some(index)
+}
+
+/// `nocorrect` is a reserved word, so assignments may still precede the command it wraps.
+fn nocorrect_wrapper_target_index<'a>(
+    word_count: usize,
+    current_index: usize,
+    static_text_at: &mut impl FnMut(usize) -> Option<Cow<'a, str>>,
+) -> Option<usize> {
+    (current_index + 1..word_count).find(|&index| {
+        !static_text_at(index).is_some_and(|text| text_is_assignment_word(text.as_ref()))
+    })
+}
+
+fn text_is_assignment_word(text: &str) -> bool {
+    let name_len = text
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    if name_len == 0 || text.as_bytes()[0].is_ascii_digit() {
+        return false;
+    }
+
+    let rest = &text[name_len..];
+    let rest = match rest.strip_prefix('[') {
+        Some(subscript) => match subscript.find(']') {
+            Some(close) => &subscript[close + 1..],
+            None => return false,
+        },
+        None => rest,
+    };
+    rest.starts_with('=') || rest.starts_with("+=")
 }
 
 fn command_wrapper_target_index<'a>(
@@ -2424,24 +2607,18 @@ fn parameter_expansion_is_zsh_presence_test(parameter: &ParameterExpansion) -> b
         &parameter.syntax,
         ParameterExpansionSyntax::Zsh(syntax)
             if syntax.length_prefix.is_none()
-                && syntax.modifiers.is_empty()
+                && matches!(syntax.modifiers.as_slice(), [modifier] if modifier.name == '+')
                 && syntax.operation.is_none()
                 && matches!(
                     &syntax.target,
                     ZshExpansionTarget::Reference(reference)
-                        if reference
-                            .name
-                            .as_str()
-                            .strip_prefix('+')
-                            .is_some_and(is_zsh_presence_target_name)
+                        if is_zsh_presence_target_name(reference.name.as_str())
                 )
     )
 }
 
 fn is_zsh_presence_target_name(name: &str) -> bool {
-    is_shell_variable_name(name)
-        || name.bytes().all(|byte| byte.is_ascii_digit())
-        || matches!(name, "#" | "$" | "!" | "*" | "@" | "?" | "-")
+    is_shell_variable_name(name) || name.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Returns whether the word captures only the previous command status.
@@ -2643,12 +2820,23 @@ impl Pattern {
         source: Option<&str>,
         mode: RenderMode,
     ) -> fmt::Result {
+        self.fmt_with_source_mode_and_trim(f, source, mode, true)
+    }
+
+    /// Blanks at the end of a group alternative such as `(a|*int )` belong to the pattern.
+    fn fmt_with_source_mode_and_trim(
+        &self,
+        f: &mut impl fmt::Write,
+        source: Option<&str>,
+        mode: RenderMode,
+        trim_trailing_blanks: bool,
+    ) -> fmt::Result {
         if matches!(mode, RenderMode::Syntax)
             && let Some(source) = source
             && pattern_prefers_whole_source_slice_in_syntax(self)
             && let Some(slice) = syntax_source_slice(self.span, source)
         {
-            if slice.contains('\n') {
+            if slice.contains('\n') || !trim_trailing_blanks {
                 f.write_str(slice)?;
             } else {
                 f.write_str(trim_unescaped_trailing_whitespace(slice))?;
@@ -2690,6 +2878,13 @@ impl PatternGroupKind {
             Self::NoneOf => '!',
         }
     }
+}
+
+/// Whether a group part is zsh's bare `(a|b)` form, whose source starts at `(` with no operator.
+pub fn pattern_group_is_bare(span: Span, source: Option<&str>) -> bool {
+    source
+        .and_then(|source| source.get(span.start.offset()..))
+        .is_some_and(|rest| rest.starts_with('('))
 }
 
 /// A pattern part paired with its source span.
@@ -2774,6 +2969,14 @@ fn top_level_pattern_part_prefers_source_slice_in_syntax(part: &PatternPart) -> 
             .all(pattern_prefers_whole_source_slice_in_syntax),
         PatternPart::Word(word) => word_prefers_whole_source_slice_in_syntax(word),
     }
+}
+
+/// A body equal to the start of its own `${...}` text means the tree lost the opener boundary.
+fn parameter_body_repeats_its_opener(body: &str, span: Span, source: Option<&str>) -> bool {
+    body.starts_with("${")
+        && source
+            .and_then(|source| source.get(span.start.offset()..span.end.offset()))
+            .is_some_and(|text| text.starts_with(body))
 }
 
 fn display_source_text<'a>(text: Option<&'a SourceText>, source: Option<&'a str>) -> &'a str {
@@ -3078,13 +3281,16 @@ fn fmt_pattern_part_with_source_mode(
             _ => f.write_str(display_source_text(Some(text), source))?,
         },
         PatternPart::Group { kind, patterns } => {
-            write!(f, "{}(", kind.prefix())?;
+            if !pattern_group_is_bare(span, source) {
+                f.write_char(kind.prefix())?;
+            }
+            f.write_str("(")?;
             let mut patterns = patterns.iter();
             if let Some(pattern) = patterns.next() {
-                pattern.fmt_with_source_mode(f, source, mode)?;
+                pattern.fmt_with_source_mode_and_trim(f, source, mode, false)?;
                 for pattern in patterns {
                     f.write_str("|")?;
-                    pattern.fmt_with_source_mode(f, source, mode)?;
+                    pattern.fmt_with_source_mode_and_trim(f, source, mode, false)?;
                 }
             }
             f.write_str(")")?;
@@ -3101,6 +3307,7 @@ fn fmt_word_part_with_source_mode(
     span: Span,
     source: Option<&str>,
     mode: RenderMode,
+    ends_word: bool,
 ) -> fmt::Result {
     if matches!(mode, RenderMode::Syntax)
         && let Some(source) = source
@@ -3117,7 +3324,13 @@ fn fmt_word_part_with_source_mode(
             (RenderMode::Syntax, Some(source))
                 if text.is_source_backed() && span.end.offset() <= source.len() =>
             {
-                f.write_str(trim_unescaped_trailing_whitespace(span.slice(source)))?;
+                // Blanks inside a word, as in `!(a && $b)`, are part of it; only the word's end is trimmed.
+                let text = span.slice(source);
+                f.write_str(if ends_word {
+                    trim_unescaped_trailing_whitespace(text)
+                } else {
+                    text
+                })?;
             }
             _ => fmt_literal_text(f, text, span, source)?,
         },
@@ -3159,7 +3372,7 @@ fn fmt_word_part_with_source_mode(
         WordPart::DoubleQuoted { parts, dollar } => match mode {
             RenderMode::Decoded => {
                 for part in parts {
-                    fmt_word_part_with_source_mode(f, &part.kind, part.span, source, mode)?;
+                    fmt_word_part_with_source_mode(f, &part.kind, part.span, source, mode, true)?;
                 }
             }
             RenderMode::Syntax => match source {
@@ -3182,7 +3395,7 @@ fn fmt_word_part_with_source_mode(
                             }
                             _ => {
                                 fmt_word_part_with_source_mode(
-                                    f, &part.kind, part.span, source, mode,
+                                    f, &part.kind, part.span, source, mode, true,
                                 )?;
                             }
                         }
@@ -3214,13 +3427,21 @@ fn fmt_word_part_with_source_mode(
                 }
             },
         },
-        WordPart::Parameter(parameter) => {
-            write!(
-                f,
-                "${{{}}}",
-                display_source_text(Some(&parameter.raw_body), source)
-            )?;
-        }
+        WordPart::Parameter(parameter) => match source {
+            Some(source)
+                if parameter.raw_body.is_source_backed() && span.end.offset() <= source.len() =>
+            {
+                f.write_str(span.slice(source))?
+            }
+            _ => {
+                let body = display_source_text(Some(&parameter.raw_body), source);
+                debug_assert!(
+                    !parameter_body_repeats_its_opener(body, span, source),
+                    "parameter body {body:?} already holds its `${{` opener"
+                );
+                write!(f, "${{{body}}}")?
+            }
+        },
         WordPart::ParameterExpansion {
             reference,
             operator,
@@ -3818,6 +4039,8 @@ pub struct Redirect {
     pub fd_var_span: Option<Span>,
     /// Type of redirection
     pub kind: RedirectKind,
+    /// Source span of the operator as written, without a leading descriptor (`>>!` in `2>>! f`).
+    pub operator_span: Span,
     /// Source span of this redirection
     pub span: Span,
     /// Redirect payload.
@@ -3856,6 +4079,8 @@ pub enum RedirectTarget {
 pub struct Heredoc {
     pub delimiter: HeredocDelimiter,
     pub body: HeredocBody,
+    /// Whether a closer line ended the body before its input ran out.
+    pub terminated: bool,
 }
 
 /// Parsed heredoc delimiter metadata.
@@ -3900,6 +4125,8 @@ pub enum RedirectKind {
     DupInput,
     /// &> - redirect both stdout and stderr
     OutputBoth,
+    /// &>> - append both stdout and stderr
+    AppendBoth,
 }
 
 /// Variable assignment.
@@ -3965,6 +4192,7 @@ mod tests {
         ParameterExpansion {
             syntax: ParameterExpansionSyntax::Zsh(ZshParameterExpansion {
                 target: ZshExpansionTarget::Reference(plain_ref("name")),
+                chained_subscripts: Vec::new(),
                 modifiers: modifiers
                     .iter()
                     .copied()
@@ -4030,6 +4258,7 @@ mod tests {
     fn stmt(command: Command) -> Stmt {
         Stmt {
             leading_comments: vec![],
+            interior_comments: Vec::new(),
             command,
             negated: false,
             redirects: Box::default(),
@@ -4194,6 +4423,30 @@ mod tests {
                 dollar: false,
             }
         ])));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "already holds its `${` opener")]
+    fn syntax_rendering_flags_a_parameter_body_that_holds_its_opener() {
+        let source = "${argv[opti][2]}";
+        let span = Span::from_positions(Position::at(1, 1, 0), Position::at(1, 13, 12));
+        let parameter = ParameterExpansion {
+            syntax: ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Access {
+                reference: plain_ref("argv"),
+            }),
+            span,
+            raw_body: "${argv[opti]".into(),
+        };
+        let word = Word {
+            parts: vec![WordPartNode::new(
+                WordPart::Parameter(Box::new(parameter)),
+                span,
+            )],
+            span,
+            brace_syntax: Vec::new(),
+        };
+        let _ = word.render_syntax(source);
     }
 
     #[test]
@@ -4938,6 +5191,7 @@ mod tests {
                 fd_var: None,
                 fd_var_span: None,
                 kind: RedirectKind::Output,
+                operator_span: Span::new(),
                 span: Span::new(),
                 target: RedirectTarget::Word(Word::literal("out.txt")),
             }],
@@ -5000,6 +5254,7 @@ mod tests {
                 fd_var: None,
                 fd_var_span: None,
                 kind: RedirectKind::Output,
+                operator_span: Span::new(),
                 span: Span::new(),
                 target: RedirectTarget::Word(Word::literal("out.txt")),
             }],
@@ -5091,6 +5346,7 @@ mod tests {
             fd_var: None,
             fd_var_span: None,
             kind: RedirectKind::Input,
+            operator_span: Span::new(),
             span: Span::new(),
             target: RedirectTarget::Word(Word::literal("input.txt")),
         };
@@ -5105,6 +5361,7 @@ mod tests {
             fd_var: None,
             fd_var_span: None,
             kind: RedirectKind::Output,
+            operator_span: Span::new(),
             span: Span::new(),
             target: RedirectTarget::Word(Word::literal("out.txt")),
         };
@@ -5128,11 +5385,13 @@ mod tests {
             fd_var: None,
             fd_var_span: None,
             kind: RedirectKind::HereDoc,
+            operator_span: Span::new(),
             span: Span::new(),
             target: RedirectTarget::Heredoc(Box::new(Heredoc {
                 delimiter,
                 body: HeredocBody::literal_with_span("body", Span::new())
                     .with_mode(HeredocBodyMode::Literal),
+                terminated: true,
             })),
         };
 
@@ -5225,6 +5484,7 @@ mod tests {
                 then_span: Span::new(),
                 fi_span: Span::new(),
             },
+            branch_syntax: Vec::new(),
             span: Span::new(),
         };
         assert!(if_cmd.else_branch.is_none());
@@ -5347,7 +5607,10 @@ mod tests {
         }));
         assert!(matches!(builtin, Command::Builtin(_)));
 
-        let compound = Command::Compound(CompoundCommand::BraceGroup(stmt_seq(vec![])));
+        let compound = Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+            body: stmt_seq(vec![]),
+            span: Span::new(),
+        }));
         assert!(matches!(compound, Command::Compound(_)));
 
         let func = Command::Function(FunctionDef {
@@ -5379,7 +5642,10 @@ mod tests {
 
     #[test]
     fn compound_command_subshell() {
-        let cmd = CompoundCommand::Subshell(stmt_seq(vec![]));
+        let cmd = CompoundCommand::Subshell(SubshellCommand {
+            body: stmt_seq(vec![]),
+            span: Span::new(),
+        });
         assert!(matches!(cmd, CompoundCommand::Subshell(_)));
     }
 

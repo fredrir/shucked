@@ -13,6 +13,7 @@ impl<'a> Parser<'a> {
         let mut in_double = false;
         let mut in_backtick = false;
         let mut escaped = false;
+        let blanks_end_elements = self.dialect == ShellDialect::Zsh;
 
         while cursor.offset() < self.input.len() {
             let rest = &self.input[cursor.offset()..];
@@ -22,6 +23,19 @@ impl<'a> Parser<'a> {
 
             if escaped {
                 escaped = false;
+                continue;
+            }
+
+            // zsh ends an element at a blank, so a lone `{` or `[` element does not nest.
+            if blanks_end_elements
+                && matches!(ch, ' ' | '\t' | '\n')
+                && !in_single
+                && !in_double
+                && !in_backtick
+                && paren_depth == 0
+            {
+                bracket_depth = 0;
+                brace_depth = 0;
                 continue;
             }
 
@@ -118,6 +132,16 @@ impl<'a> Parser<'a> {
             let mut array =
                 self.parse_array_expr_from_text(&inner, open_paren_span.end, explicit_kind);
             array.span = open_paren_span.merge(closing_span);
+            if self.dialect == ShellDialect::Zsh
+                && !self.right_brace_argument_is_literal()
+                && let Some(offset) = unmatched_close_brace_ending_element(&inner)
+            {
+                let at = open_paren_span.end.advanced_by(&inner[..offset]);
+                self.deferred_diagnostics.get_mut().push(ParseDiagnostic {
+                    message: "unexpected '}' in array element".to_owned(),
+                    span: Span::from_positions(at, at.advanced_by("}")),
+                });
+            }
             return (array, closing_span);
         }
 
@@ -542,12 +566,15 @@ impl<'a> Parser<'a> {
         }
 
         let mut lookahead = chars.clone();
+        let mut lookahead_cursor = Position::new();
+        Self::skip_line_continuations(&mut lookahead, &mut lookahead_cursor);
         while lookahead
             .peek()
             .copied()
             .is_some_and(Self::zsh_bare_parameter_prefix_modifier)
         {
             lookahead.next();
+            Self::skip_line_continuations(&mut lookahead, &mut lookahead_cursor);
         }
         if !Self::zsh_bare_parameter_target_starts(&lookahead) {
             return None;
@@ -561,37 +588,109 @@ impl<'a> Parser<'a> {
             .is_some_and(Self::zsh_bare_parameter_prefix_modifier)
         {
             raw_body_text.push(Self::next_word_char_unwrap(chars, cursor));
+            Self::skip_line_continuations(chars, cursor);
         }
 
         let first = Self::next_word_char_unwrap(chars, cursor);
         raw_body_text.push(first);
-        if first == '+' {
-            raw_body_text.push_str(&Self::read_word_while(chars, cursor, |ch| {
-                ch.is_ascii_alphanumeric() || ch == '_'
-            }));
-        } else if first.is_ascii_alphabetic() || first == '_' {
-            raw_body_text.push_str(&Self::read_word_while(chars, cursor, |ch| {
-                ch.is_ascii_alphanumeric() || ch == '_'
-            }));
+        if first == '+' || first.is_ascii_alphabetic() || first == '_' {
+            raw_body_text.push_str(&Self::read_word_while_joining_continuations(
+                chars,
+                cursor,
+                |ch| ch.is_ascii_alphanumeric() || ch == '_',
+            ));
         }
-        if Self::consume_word_char_if(chars, cursor, '[') {
+        if self.zsh_unbraced_subscripts_enabled_at(part_start.offset())
+            && Self::consume_word_char_after_continuations_if(chars, cursor, '[')
+        {
             raw_body_text.push('[');
             let (index, raw_index) = self.read_array_index(chars, cursor, source_backed);
             raw_body_text.push_str(raw_index.as_ref().unwrap_or(&index).slice(self.input));
             raw_body_text.push(']');
         }
 
-        let span = Span::from_positions(raw_body_start, *cursor);
-        let raw_body = if source_backed
-            && span.end.offset() <= self.input.len()
-            && span.slice(self.input) == raw_body_text
-        {
-            span.slice(self.input).to_owned()
-        } else {
-            raw_body_text
-        };
-        let raw_body = self.source_text(raw_body, raw_body_start, *cursor);
+        let raw_body = self.source_text_joining_continuations(
+            raw_body_text,
+            raw_body_start,
+            *cursor,
+            source_backed,
+        );
         Some(self.zsh_parameter_word_part(raw_body, part_start, *cursor))
+    }
+
+    /// zsh reads `$#name` as `${#name}` and `$+name` as `${+name}`; bash only has `$#`.
+    pub(in crate::parser) fn parse_zsh_bare_length_or_set_test(
+        &mut self,
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        cursor: &mut Position,
+        part_start: Position,
+        source_backed: bool,
+    ) -> Option<WordPart> {
+        if !self.dialect.features().zsh_parameter_modifiers {
+            return None;
+        }
+        let prefix = *chars.peek()?;
+        let mut lookahead = chars.clone();
+        lookahead.next();
+        Self::skip_line_continuations(&mut lookahead, &mut Position::new());
+        let target_first = *lookahead.peek()?;
+        let target_is_name = target_first.is_ascii_alphabetic() || target_first == '_';
+        let target_is_special =
+            prefix == '#' && matches!(target_first, '-' | '?' | '$' | '*' | '@');
+        if !matches!(prefix, '#' | '+')
+            || !(target_is_name || target_is_special || target_first.is_ascii_digit())
+        {
+            return None;
+        }
+
+        let unbraced_subscripts = self.zsh_unbraced_subscripts_enabled_at(part_start.offset());
+        let body_start = *cursor;
+        let mut body_text = String::with_capacity(8);
+        body_text.push(Self::next_word_char_unwrap(chars, cursor));
+        Self::skip_line_continuations(chars, cursor);
+        let name = if target_is_name {
+            Self::read_word_while_joining_continuations(chars, cursor, |ch| {
+                ch.is_ascii_alphanumeric() || ch == '_'
+            })
+        } else if target_is_special || !unbraced_subscripts {
+            Self::next_word_char_unwrap(chars, cursor).to_string()
+        } else {
+            Self::read_word_while_joining_continuations(chars, cursor, |ch| ch.is_ascii_digit())
+        };
+        body_text.push_str(&name);
+
+        let subscript = (target_is_name
+            && unbraced_subscripts
+            && Self::consume_word_char_after_continuations_if(chars, cursor, '['))
+        .then(|| {
+            let (index, raw_index) = self.read_array_index(chars, cursor, source_backed);
+            body_text.push('[');
+            body_text.push_str(raw_index.as_ref().unwrap_or(&index).slice(self.input));
+            body_text.push(']');
+            self.subscript_from_source_text(index, raw_index, SubscriptInterpretation::Contextual)
+        });
+
+        let raw_body =
+            self.source_text_joining_continuations(body_text, body_start, *cursor, source_backed);
+        if prefix == '+' {
+            return Some(self.zsh_parameter_word_part(raw_body, part_start, *cursor));
+        }
+
+        let reference = self.parameter_var_ref(part_start, "$#", &name, subscript, *cursor);
+        Some(WordPart::Parameter(Box::new(ParameterExpansion {
+            syntax: ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Length {
+                reference,
+            }),
+            span: Span::from_positions(part_start, *cursor),
+            raw_body,
+        })))
+    }
+
+    pub(in crate::parser) fn zsh_unbraced_subscripts_enabled_at(&self, offset: usize) -> bool {
+        self.dialect == ShellDialect::Zsh
+            && !self
+                .zsh_options_at_offset(offset)
+                .is_some_and(|options| options.ksh_arrays.is_definitely_on())
     }
 
     pub(in crate::parser) fn zsh_bare_parameter_prefix_modifier(ch: char) -> bool {
@@ -621,8 +720,10 @@ impl<'a> Parser<'a> {
         chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
     ) -> bool {
         let mut saw_segment = false;
+        let mut cursor = Position::new();
 
         loop {
+            Self::skip_line_continuations(chars, &mut cursor);
             let Some(first) = chars.next() else {
                 return saw_segment;
             };
@@ -642,6 +743,7 @@ impl<'a> Parser<'a> {
             }
 
             saw_segment = true;
+            Self::skip_line_continuations(chars, &mut cursor);
 
             match chars.peek().copied() {
                 Some(':') => {
@@ -817,10 +919,30 @@ impl<'a> Parser<'a> {
                 value_start,
             );
             self.advance();
+            // zsh reads `name=((x)y)` as an array whose first element starts with `(`.
+            if self.dialect == ShellDialect::Zsh
+                && self.at(TokenKind::DoubleLeftParen)
+                && self.current_span.start == value_start
+            {
+                self.split_current_token_head(TokenKind::LeftParen, "(");
+            }
             if self.at(TokenKind::LeftParen) {
                 let open_paren_span = self.current_span;
                 self.advance(); // consume '('
                 let (array, close_span) = self.collect_compound_array(open_paren_span, None);
+                if let Some(end) = self.take_bash_glued_compound_suffix(close_span) {
+                    let value_span = Span::from_positions(open_paren_span.start, end);
+                    let value = self.word_from_raw_text(value_span.slice(self.input), value_span);
+                    return Some((
+                        Assignment {
+                            target,
+                            value: AssignmentValue::Scalar(value),
+                            append: is_append,
+                            span: Span::from_positions(assignment_span.start, end),
+                        },
+                        false,
+                    ));
+                }
                 return Some((
                     Assignment {
                         target,
@@ -862,6 +984,20 @@ impl<'a> Parser<'a> {
             .map(|assignment| (assignment, true))
     }
 
+    /// bash reads `name=(a b)suffix` as one scalar word; zsh starts a new word after `)`.
+    fn take_bash_glued_compound_suffix(&mut self, close_span: Span) -> Option<Position> {
+        if self.dialect == ShellDialect::Zsh
+            || close_span.end.offset() == 0
+            || !self.at_word_like()
+            || self.current_span.start.offset() != close_span.end.offset()
+        {
+            return None;
+        }
+        let end = self.current_span.end;
+        self.advance();
+        Some(end)
+    }
+
     /// Parse a compound array argument in arg position (e.g. `declare -a arr=(x y z)`).
     /// Called when the current word ends with `=` and the next token is `(`.
     /// Returns the compound word if successful, or `None` if not a compound assignment.
@@ -876,16 +1012,19 @@ impl<'a> Parser<'a> {
 
         let open_paren_span = self.current_span;
         if let Some(closing_span) = self.scan_compound_array_close(open_paren_span) {
-            let paren_text = &self.input[open_paren_span.start.offset()..closing_span.end.offset()];
-            let mut compound = String::with_capacity(saved_w.len() + paren_text.len());
-            compound.push_str(saved_w);
-            compound.push_str(paren_text);
             while self.current_token.is_some()
                 && self.current_span.start.offset() < closing_span.end.offset()
             {
                 self.advance();
             }
-            let span = saved_span.merge(closing_span);
+            let end = self
+                .take_bash_glued_compound_suffix(closing_span)
+                .unwrap_or(closing_span.end);
+            let paren_text = &self.input[open_paren_span.start.offset()..end.offset()];
+            let mut compound = String::with_capacity(saved_w.len() + paren_text.len());
+            compound.push_str(saved_w);
+            compound.push_str(paren_text);
+            let span = Span::from_positions(saved_span.start, end);
             return Ok(Some(self.word_from_raw_text(&compound, span)));
         }
 
@@ -918,7 +1057,10 @@ impl<'a> Parser<'a> {
         let span = if closing_span == Span::new() {
             saved_span
         } else {
-            saved_span.merge(closing_span)
+            let end = self
+                .take_bash_glued_compound_suffix(closing_span)
+                .unwrap_or(closing_span.end);
+            Span::from_positions(saved_span.start, end)
         };
 
         if saved_span.start.offset() <= span.end.offset() && span.end.offset() <= self.input.len() {
@@ -1015,6 +1157,7 @@ impl<'a> Parser<'a> {
                 ))
             }
             _ => {
+                self.relex_current_paren_as_zsh_glob_word();
                 let word = self
                     .take_current_word_and_advance()
                     .ok_or_else(|| self.error("expected word"))?;
@@ -1022,4 +1165,130 @@ impl<'a> Parser<'a> {
             }
         }
     }
+}
+
+/// bash rejects a `(` group in an array element unless it opens a substitution or an extglob.
+pub(in crate::parser) fn bare_paren_group_in_bash_array_element(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut at_element_start = true;
+    let mut in_double = false;
+    while let Some(&byte) = bytes.get(index) {
+        let element_start = std::mem::replace(&mut at_element_start, false);
+        let previous = index.checked_sub(1).map(|previous| bytes[previous]);
+        index = match byte {
+            b'\\' => index + 2,
+            b'"' => {
+                in_double = !in_double;
+                index + 1
+            }
+            b'$' if matches!(bytes.get(index + 1), Some(b'(' | b'{' | b'[')) => {
+                skip_balanced_group(bytes, index + 1)
+            }
+            b'$' if !in_double && bytes.get(index + 1) == Some(&b'\'') => {
+                let mut end = index + 2;
+                while let Some(&byte) = bytes.get(end) {
+                    end += if byte == b'\\' { 2 } else { 1 };
+                    if byte == b'\'' {
+                        break;
+                    }
+                }
+                end
+            }
+            b'`' => skip_balanced_group(bytes, index),
+            _ if in_double => index + 1,
+            b'\'' => skip_balanced_group(bytes, index),
+            b'#' if element_start => {
+                at_element_start = true;
+                text[index..]
+                    .find('\n')
+                    .map_or(bytes.len(), |end| index + end + 1)
+            }
+            b'[' if element_start => skip_balanced_group(bytes, index),
+            b'(' if matches!(
+                previous,
+                Some(b'<' | b'>' | b'@' | b'?' | b'*' | b'+' | b'!')
+            ) =>
+            {
+                skip_balanced_group(bytes, index)
+            }
+            b'(' => return Some(index),
+            b' ' | b'\t' | b'\n' => {
+                at_element_start = true;
+                index + 1
+            }
+            _ => index + 1,
+        };
+    }
+    None
+}
+
+/// Index just past the group opened at `open` (`(`, `{`, `[`, a quote or a backtick).
+fn skip_balanced_group(bytes: &[u8], open: usize) -> usize {
+    let (opener, closer) = match bytes[open] {
+        b'(' => (b'(', b')'),
+        b'{' => (b'{', b'}'),
+        b'[' => (b'[', b']'),
+        quote => (0, quote),
+    };
+    let mut depth = 1usize;
+    let mut index = open + 1;
+    while let Some(&byte) = bytes.get(index) {
+        index += 1;
+        match byte {
+            b'\\' if closer != b'\'' => index += 1,
+            b'\'' | b'"' | b'`' if opener != 0 && byte != closer => {
+                index = skip_balanced_group(bytes, index - 1);
+            }
+            _ if byte == closer => {
+                depth -= 1;
+                if depth == 0 {
+                    return index;
+                }
+            }
+            _ if byte == opener => depth += 1,
+            _ => {}
+        }
+    }
+    bytes.len()
+}
+
+/// zsh splits an unmatched `}` off the end of an array element, which leaves a stray closer.
+fn unmatched_close_brace_ending_element(text: &str) -> Option<usize> {
+    let mut braces = 0_usize;
+    let mut parens = 0_usize;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut in_comment = false;
+    let mut at_element_start = true;
+    let mut stray_brace = None;
+    for (offset, ch) in text.char_indices() {
+        let previous_stray = stray_brace.take();
+        let element_start = std::mem::replace(&mut at_element_start, false);
+        match (quote, ch) {
+            _ if in_comment => {
+                in_comment = ch != '\n';
+                at_element_start = !in_comment;
+            }
+            _ if escaped => escaped = false,
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some(_), _) => {}
+            (None, '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '#') if element_start && braces == 0 && parens == 0 => in_comment = true,
+            (None, '{') => braces += 1,
+            (None, '}') if braces > 0 => braces -= 1,
+            (None, '}') => stray_brace = Some(offset),
+            (None, '(') => parens += 1,
+            (None, ')') => parens = parens.saturating_sub(1),
+            (None, ' ' | '\t' | '\n') if braces == 0 && parens == 0 => {
+                if previous_stray.is_some() {
+                    return previous_stray;
+                }
+                at_element_start = true;
+            }
+            _ => {}
+        }
+    }
+    stray_brace
 }

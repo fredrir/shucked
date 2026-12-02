@@ -7,14 +7,43 @@ use predicates::prelude::*;
 use serde_json::Value;
 use tempfile::tempdir;
 
-fn compat_cmd() -> Command {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+fn isolated(program: &Path, cwd: &Path) -> Command {
+    let home = cwd.join("home");
+    let mut cmd = Command::new(program);
+    cmd.current_dir(cwd)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", cwd.join("xdg-config"))
+        .env("XDG_CACHE_HOME", cwd.join("xdg-cache"))
+        .env("APPDATA", cwd.join("appdata").join("Roaming"))
+        .env("LOCALAPPDATA", cwd.join("appdata").join("Local"))
+        .env("SHUCKED_CONFIG_HOME", cwd.join("user-config"));
+    for name in [
+        "SHUCKED_CACHE_DIR",
+        "SHUCKED_OUTPUT_FORMAT",
+        "SHUCK_SHELLCHECK_COMPAT",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+        "CLICOLOR",
+        "NO_COLOR",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
+fn shucked(cwd: &Path) -> Command {
+    isolated(&assert_cmd::cargo::cargo_bin("shucked"), cwd)
+}
+
+fn compat_cmd(cwd: &Path) -> Command {
+    let mut cmd = shucked(cwd);
     cmd.env("SHUCK_SHELLCHECK_COMPAT", "1");
     cmd
 }
 
 fn run_compat(args: &[&str], cwd: &Path) -> Output {
-    compat_cmd().current_dir(cwd).args(args).output().unwrap()
+    compat_cmd(cwd).args(args).output().unwrap()
 }
 
 fn json1_comments(output: &Output) -> Vec<Value> {
@@ -39,7 +68,8 @@ fn has_comment(comments: &[Value], file: &str, code: u64) -> bool {
 
 #[test]
 fn env_activation_uses_shellcheck_surface() {
-    let mut cmd = compat_cmd();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = compat_cmd(tempdir.path());
     cmd.arg("--version");
     cmd.assert()
         .success()
@@ -56,7 +86,7 @@ fn argv0_basename_shellcheck_activates_compat_mode() {
     let link = tempdir.path().join("shellcheck");
     symlink(assert_cmd::cargo::cargo_bin("shucked"), &link).unwrap();
 
-    let mut cmd = Command::new(&link);
+    let mut cmd = isolated(&link, tempdir.path());
     cmd.arg("--version");
     cmd.assert()
         .success()
@@ -65,7 +95,8 @@ fn argv0_basename_shellcheck_activates_compat_mode() {
 
 #[test]
 fn plain_shuck_version_reports_release_version() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.arg("--version");
     cmd.assert()
         .success()
@@ -79,9 +110,8 @@ fn compat_reads_shellcheckrc_from_cwd() {
     fs::write(tempdir.path().join(".shellcheckrc"), "disable=SC2086\n").unwrap();
     fs::write(tempdir.path().join("x.sh"), "#!/bin/sh\necho $foo\n").unwrap();
 
-    let mut cmd = compat_cmd();
-    cmd.current_dir(tempdir.path())
-        .args(["-f", "json1", "x.sh"]);
+    let mut cmd = compat_cmd(tempdir.path());
+    cmd.args(["-f", "json1", "x.sh"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("\"code\":2154"))
@@ -94,9 +124,8 @@ fn compat_norc_disables_shellcheckrc_search() {
     fs::write(tempdir.path().join(".shellcheckrc"), "disable=SC2086\n").unwrap();
     fs::write(tempdir.path().join("x.sh"), "#!/bin/sh\necho $foo\n").unwrap();
 
-    let mut cmd = compat_cmd();
-    cmd.current_dir(tempdir.path())
-        .args(["--norc", "-f", "json1", "x.sh"]);
+    let mut cmd = compat_cmd(tempdir.path());
+    cmd.args(["--norc", "-f", "json1", "x.sh"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("\"code\":2154"))
@@ -110,9 +139,8 @@ fn compat_rcfile_overrides_searched_config() {
     fs::write(tempdir.path().join("alt.rc"), "disable=SC2154\n").unwrap();
     fs::write(tempdir.path().join("x.sh"), "#!/bin/sh\necho $foo\n").unwrap();
 
-    let mut cmd = compat_cmd();
-    cmd.current_dir(tempdir.path())
-        .args(["--rcfile", "alt.rc", "-f", "json1", "x.sh"]);
+    let mut cmd = compat_cmd(tempdir.path());
+    cmd.args(["--rcfile", "alt.rc", "-f", "json1", "x.sh"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("\"code\":2086"))
@@ -124,20 +152,16 @@ fn compat_include_and_severity_filter_work_on_sc_codes() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("x.sh"), "#!/bin/sh\necho $foo\n").unwrap();
 
-    let mut include = compat_cmd();
-    include
-        .current_dir(tempdir.path())
-        .args(["-f", "json1", "--include=SC2086", "x.sh"]);
+    let mut include = compat_cmd(tempdir.path());
+    include.args(["-f", "json1", "--include=SC2086", "x.sh"]);
     include
         .assert()
         .code(1)
         .stdout(predicate::str::contains("\"code\":2086"))
         .stdout(predicate::str::contains("\"code\":2154").not());
 
-    let mut severity = compat_cmd();
-    severity
-        .current_dir(tempdir.path())
-        .args(["-f", "json1", "--severity=warning", "x.sh"]);
+    let mut severity = compat_cmd(tempdir.path());
+    severity.args(["-f", "json1", "--severity=warning", "x.sh"]);
     severity
         .assert()
         .code(1)
@@ -380,15 +404,15 @@ fn compat_accepts_busybox_shell_alias() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("x.sh"), "echo hi\n").unwrap();
 
-    let mut cmd = compat_cmd();
-    cmd.current_dir(tempdir.path())
-        .args(["-s", "busybox", "-f", "json1", "x.sh"]);
+    let mut cmd = compat_cmd(tempdir.path());
+    cmd.args(["-s", "busybox", "-f", "json1", "x.sh"]);
     cmd.assert().success();
 }
 
 #[test]
 fn compat_list_optional_prints_catalog() {
-    let mut cmd = compat_cmd();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = compat_cmd(tempdir.path());
     cmd.arg("--list-optional");
     cmd.assert()
         .success()
@@ -402,9 +426,8 @@ fn compat_check_sourced_reports_resolved_source_diagnostics() {
     fs::write(tempdir.path().join("main.sh"), "#!/bin/sh\n. ./lib.sh\n").unwrap();
     fs::write(tempdir.path().join("lib.sh"), "echo $foo\n").unwrap();
 
-    let mut cmd = compat_cmd();
-    cmd.current_dir(tempdir.path())
-        .args(["-a", "-f", "json1", "main.sh"]);
+    let mut cmd = compat_cmd(tempdir.path());
+    cmd.args(["-a", "-f", "json1", "main.sh"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("\"file\":\"lib.sh\""))
@@ -493,17 +516,14 @@ fn compat_color_flags_do_not_consume_filename() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("x.sh"), "#!/bin/sh\necho $foo\n").unwrap();
 
-    let mut long = compat_cmd();
-    long.current_dir(tempdir.path())
-        .args(["--color", "x.sh", "-f", "json1"]);
+    let mut long = compat_cmd(tempdir.path());
+    long.args(["--color", "x.sh", "-f", "json1"]);
     long.assert()
         .code(1)
         .stdout(predicate::str::contains("\"code\":2086"));
 
-    let mut short = compat_cmd();
-    short
-        .current_dir(tempdir.path())
-        .args(["-C", "x.sh", "-f", "json1"]);
+    let mut short = compat_cmd(tempdir.path());
+    short.args(["-C", "x.sh", "-f", "json1"]);
     short
         .assert()
         .code(1)
@@ -512,7 +532,8 @@ fn compat_color_flags_do_not_consume_filename() {
 
 #[test]
 fn compat_dash_path_reads_from_stdin() {
-    let mut cmd = compat_cmd();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = compat_cmd(tempdir.path());
     cmd.args(["-f", "json1", "-"])
         .write_stdin("#!/bin/sh\necho $foo\n");
     cmd.assert()

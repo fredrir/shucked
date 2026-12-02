@@ -166,6 +166,8 @@ fn replays_a_small_lsp_session() {
     let server_thread = thread::spawn(move || shucked_lsp::run_connection(server_connection));
 
     let workspace_root = tempfile::tempdir().expect("tempdir should be created");
+    std::fs::write(workspace_root.path().join("shucked.toml"), "")
+        .expect("workspace config should be written");
     let script_path = workspace_root.path().join("script.sh");
     let script_uri =
         Url::from_file_path(&script_path).expect("script path should convert to a URL");
@@ -1302,7 +1304,8 @@ fn sourced_function_completion_uses_order_shadowing_and_open_buffers() {
         .iter()
         .find(|item| item["label"] == "imported")
         .expect("unsaved sourced function should complete");
-    assert_eq!(imported["detail"], "Function (sourced)");
+    assert_eq!(imported["detail"], "Function");
+    assert_eq!(imported["data"]["kind"], "sourcedFunction");
     assert_eq!(
         imported["textEdit"]["range"],
         serde_json::json!({
@@ -1328,6 +1331,7 @@ fn sourced_function_completion_uses_order_shadowing_and_open_buffers() {
         .collect::<Vec<_>>();
     assert_eq!(duplicates.len(), 1);
     assert_eq!(duplicates[0]["detail"], "Function");
+    assert_ne!(duplicates[0]["data"]["kind"], "sourcedFunction");
 
     let before_later_source = settled_completion(
         &client_connection,
@@ -2095,7 +2099,7 @@ fn prepare_call_hierarchy_resolves_sourced_cross_file_call() {
         item["range"],
         serde_json::json!({
             "start": { "line": 0, "character": 0 },
-            "end": { "line": 3, "character": 0 },
+            "end": { "line": 2, "character": 1 },
         })
     );
     assert_eq!(
@@ -2128,7 +2132,7 @@ fn prepare_call_hierarchy_resolves_sourced_cross_file_call() {
         local_item["range"],
         serde_json::json!({
             "start": { "line": 6, "character": 0 },
-            "end": { "line": 9, "character": 0 },
+            "end": { "line": 8, "character": 1 },
         })
     );
     assert_eq!(
@@ -2553,6 +2557,9 @@ fn workspace_diagnostics_are_incremental_and_shadow_open_buffers() {
     std::fs::create_dir_all(first_root.join(".git")).unwrap();
     std::fs::create_dir_all(&second_root).unwrap();
     std::fs::create_dir_all(&outside_root).unwrap();
+    for root in [&first_root, &second_root] {
+        std::fs::write(root.join("shucked.toml"), "").unwrap();
+    }
     let malformed_path = first_root.join("malformed.sh");
     let changed_path = first_root.join("changed.sh");
     let shadowed_path = second_root.join("shadowed.sh");

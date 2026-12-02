@@ -139,7 +139,8 @@ fn collect_compound_comments(command: &AstCompoundCommand, comments: &mut Vec<Co
                 collect_stmt_seq_comments(&item.body, comments);
             }
         }
-        AstCompoundCommand::Subshell(body) | AstCompoundCommand::BraceGroup(body) => {
+        AstCompoundCommand::Subshell(SubshellCommand { body, .. })
+        | AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) => {
             collect_stmt_seq_comments(body, comments);
         }
         AstCompoundCommand::Always(command) => {
@@ -594,4 +595,5 @@ mod commands;
 mod commands_double_right_bracket;
 mod heredocs;
 mod redirects;
+mod spans;
 mod words;

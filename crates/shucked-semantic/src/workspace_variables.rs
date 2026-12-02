@@ -391,6 +391,8 @@ impl WorkspaceVariableUsage {
 #[derive(Default)]
 struct ReachingDefinitions {
     incomplete: bool,
+    /// A loader could not be walked, so a known binding may be missing.
+    truncated: bool,
     bindings: BTreeSet<(PathBuf, WorkspaceConsumedBinding)>,
     inherits: bool,
 }
@@ -518,6 +520,7 @@ impl WorkspaceVariableIndex {
                     result.bindings.extend(returned.bindings);
                     result.inherits |= returned.inherits;
                     result.incomplete |= returned.incomplete;
+                    result.truncated |= returned.truncated;
                 }
             }
             Some(result)
@@ -609,6 +612,7 @@ impl WorkspaceVariableIndex {
                         is_cancelled,
                     )?;
                     result.incomplete |= provided.incomplete;
+                    result.truncated |= provided.truncated;
                     result.bindings.extend(provided.bindings);
                     if !effect.conditional && !provided.inherits {
                         return Some(result);
@@ -635,9 +639,11 @@ impl WorkspaceVariableIndex {
                     is_cancelled,
                 ) {
                     result.incomplete |= inherited.incomplete;
+                    result.truncated |= inherited.truncated;
                     result.bindings.extend(inherited.bindings);
                 } else {
                     result.incomplete = true;
+                    result.truncated = true;
                 }
             }
         }
@@ -759,7 +765,8 @@ impl WorkspaceVariableIndex {
                     is_cancelled,
                 ) {
                     Some(reaching) => {
-                        incomplete |= reaching.incomplete;
+                        // Unfollowed writers before this read cannot hide a seed; a stopped walk can.
+                        incomplete |= reaching.truncated;
                         if !seeds.is_disjoint(&reaching.bindings) {
                             references.push(WorkspaceVariableOccurrence {
                                 path: path.clone(),

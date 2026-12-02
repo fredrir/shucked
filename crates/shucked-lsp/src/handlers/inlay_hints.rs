@@ -8,10 +8,11 @@
 use lsp_types as types;
 use shucked_ast::{
     ArithmeticExpr, ArithmeticExprNode, ArithmeticLvalue, ArrayElem, AssignmentValue,
-    BourneParameterExpansion, BuiltinCommand, Command, CompoundCommand, ConditionalExpr,
-    DeclClause, DeclOperand, HeredocBodyPart, ParameterExpansion, ParameterExpansionSyntax,
-    ParameterOp, PatternPart, Redirect, RedirectTarget, Span, Stmt, StmtSeq, Subscript, Word,
-    WordPart, WordPartNode, ZshDefaultingOp, ZshExpansionOperation, ZshExpansionTarget,
+    BourneParameterExpansion, BraceGroupCommand, BuiltinCommand, Command, CompoundCommand,
+    ConditionalExpr, DeclClause, DeclOperand, HeredocBodyPart, ParameterExpansion,
+    ParameterExpansionSyntax, ParameterOp, PatternPart, Redirect, RedirectTarget, Span, Stmt,
+    StmtSeq, Subscript, SubshellCommand, Word, WordPart, WordPartNode, ZshDefaultingOp,
+    ZshExpansionOperation, ZshExpansionTarget,
 };
 
 use crate::PositionEncoding;
@@ -236,7 +237,8 @@ impl<'a> InlayHintCollector<'a> {
                     }
                     self.visit_stmt_seq(&select.body);
                 }
-                CompoundCommand::Subshell(seq) | CompoundCommand::BraceGroup(seq) => {
+                CompoundCommand::Subshell(SubshellCommand { body: seq, .. })
+                | CompoundCommand::BraceGroup(BraceGroupCommand { body: seq, .. }) => {
                     self.visit_stmt_seq(seq);
                 }
                 CompoundCommand::Arithmetic(arith) => {
@@ -781,6 +783,11 @@ impl<'a> InlayHintCollector<'a> {
             ConditionalExpr::VarRef(var_ref) => {
                 if let Some(subscript) = &var_ref.subscript {
                     self.visit_subscript(subscript);
+                }
+            }
+            ConditionalExpr::Module(module) => {
+                for operand in &module.operands {
+                    self.visit_word(operand);
                 }
             }
         }

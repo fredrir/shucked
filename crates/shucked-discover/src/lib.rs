@@ -281,6 +281,8 @@ fn collect_directory(
         );
     }
 
+    // Bounded walks keep the same files on every filesystem.
+    builder.sort_by_file_name(|left, right| left.cmp(right));
     for entry in builder.build() {
         if discovery_stopped(options, state.files.len(), state.visited_entries) {
             break;
@@ -1090,7 +1092,13 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(files.len(), 3);
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.relative_path.clone())
+                .collect::<Vec<_>>(),
+            ["script-00.sh", "script-01.sh", "script-02.sh"].map(PathBuf::from)
+        );
     }
 
     #[test]

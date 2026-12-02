@@ -524,7 +524,7 @@ mod tests {
     };
 
     fn make_snapshot(
-        path: &Path,
+        file_name: &str,
         source: &str,
         language_id: &str,
         encoding: PositionEncoding,
@@ -533,9 +533,13 @@ mod tests {
         let (main_loop_sender, _main_loop_receiver) = channel::unbounded();
         let (client_sender, _client_receiver) = channel::unbounded();
         let client = Client::new(main_loop_sender, client_sender);
+        let workspace_root = std::env::temp_dir().join("shuck-server-lint-tests");
+        std::fs::create_dir_all(&workspace_root).expect("workspace dir should be created");
+        std::fs::write(workspace_root.join("shucked.toml"), "")
+            .expect("workspace config should be written");
+        let path = workspace_root.join(file_name);
         let workspaces = Workspaces::new(vec![Workspace::default(
-            Url::from_file_path(std::env::temp_dir())
-                .expect("temporary directory should convert to a file URL"),
+            Url::from_file_path(&workspace_root).expect("workspace path should convert to a URL"),
         )]);
         let global = GlobalOptions::default().into_settings(client.clone());
         let mut session = Session::new(
@@ -562,7 +566,7 @@ mod tests {
     #[test]
     fn reports_native_shuck_diagnostic_with_fix_data() {
         let snapshot = make_snapshot(
-            &std::env::temp_dir().join("unused-assignment.sh"),
+            "unused-assignment.sh",
             "foo=1\n",
             "shellscript",
             PositionEncoding::UTF16,
@@ -600,7 +604,7 @@ mod tests {
     #[test]
     fn skips_non_shell_documents() {
         let snapshot = make_snapshot(
-            &std::env::temp_dir().join("README.md"),
+            "README.md",
             "# Heading\n",
             "markdown",
             PositionEncoding::UTF16,
@@ -613,7 +617,7 @@ mod tests {
     #[test]
     fn surfaces_parse_errors_when_requested() {
         let snapshot = make_snapshot(
-            &std::env::temp_dir().join("parse-error.sh"),
+            "parse-error.sh",
             "if true\n",
             "shellscript",
             PositionEncoding::UTF16,
@@ -634,7 +638,7 @@ mod tests {
     #[test]
     fn uses_utf16_ranges_for_diagnostics_and_fix_edits() {
         let snapshot = make_snapshot(
-            &std::env::temp_dir().join("emoji.sh"),
+            "emoji.sh",
             "printf '🙂'\nfoo=1\n",
             "shellscript",
             PositionEncoding::UTF16,
@@ -701,7 +705,7 @@ mod tests {
     #[test]
     fn diagnostics_include_tags_for_unnecessary_and_deprecated_rules() {
         let snapshot = make_snapshot(
-            &std::env::temp_dir().join("unused.sh"),
+            "unused.sh",
             "foo=1\n",
             "shellscript",
             PositionEncoding::UTF16,
@@ -716,7 +720,7 @@ mod tests {
         );
 
         let snapshot_deprecated = make_snapshot(
-            &std::env::temp_dir().join("deprecated.sh"),
+            "deprecated.sh",
             "echo `date`\n",
             "shellscript",
             PositionEncoding::UTF16,

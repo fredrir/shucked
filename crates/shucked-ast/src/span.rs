@@ -196,6 +196,19 @@ impl Span {
     pub fn leading_keyword(&self, keyword: &str) -> Span {
         Self::from_positions(self.start, self.start.advanced_by(keyword))
     }
+
+    /// Return a span covering the single-line ASCII keyword ending at this span's end position.
+    #[inline]
+    pub fn trailing_keyword(&self, keyword: &str) -> Span {
+        debug_assert!(keyword.is_ascii() && !keyword.contains('\n'));
+        let len = keyword.len() as u32;
+        let start = Position {
+            line: self.end.line,
+            column: self.end.column.saturating_sub(len),
+            offset: self.end.offset.saturating_sub(len),
+        };
+        Self::from_positions(start, self.end)
+    }
 }
 
 impl std::fmt::Display for Span {

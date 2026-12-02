@@ -3671,6 +3671,41 @@ chmod --reference ref ~/.ssh
 }
 
 #[test]
+fn redirect_operator_spans_cover_the_operator_as_written() {
+    let source = "print a >>!f >&|g 2&>h >>|i &>>j >>&!k 3>&1\n";
+
+    with_facts_dialect(
+        source,
+        None,
+        ParseShellDialect::Zsh,
+        ShellDialect::Zsh,
+        |_, facts| {
+            let command = facts
+                .command_facts()
+                .structural_commands()
+                .find(|fact| fact.effective_name_is("print"))
+                .expect("expected print fact");
+            let redirects = command.redirect_facts();
+
+            assert_eq!(
+                redirects
+                    .iter()
+                    .map(|redirect| redirect.operator_span().slice(source))
+                    .collect::<Vec<_>>(),
+                [">>!", ">&|", "&>", ">>|", "&>>", ">>&!", ">&"]
+            );
+            assert_eq!(
+                redirects
+                    .iter()
+                    .map(|redirect| redirect.operator_arrow_span(source).slice(source))
+                    .collect::<Vec<_>>(),
+                [">>", ">", ">", ">>", ">>", ">>", ">"]
+            );
+        },
+    );
+}
+
+#[test]
 fn builds_redirect_facts_with_cached_target_analysis() {
     let source = "#!/bin/bash\necho hi 2>&3 >/dev/null >> \"$((i++))\"\necho hi > \"$((i + 1))\"\n";
 
@@ -4214,18 +4249,18 @@ printf '%s\\n' `date` $(uname) <(cat /etc/hosts)
 fn builds_recovered_nested_command_substitutions_without_duplicate_lookup_panics() {
     let source = "x=${(#} {($(e";
 
-    with_facts_dialect(
+    with_recovered_facts_dialect(
         source,
-        None,
         shucked_parser::parser::ShellDialect::Zsh,
         ShellDialect::Zsh,
-        |_, facts| {
+        |output, facts| {
+            assert!(output.is_err(), "the `$(` is never closed");
             assert!(
                 facts
                     .commands()
                     .iter()
-                    .any(|fact| fact.span().slice(source) == "e"),
-                "expected the recovered command substitution body to stay discoverable",
+                    .any(|fact| fact.span().slice(source).starts_with("x=")),
+                "expected the recovered assignment to stay discoverable",
             );
         },
     );

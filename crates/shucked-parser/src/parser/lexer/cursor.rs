@@ -54,6 +54,12 @@ impl<'a> Lexer<'a> {
             initial_zsh_options: shell_profile.zsh_options().cloned(),
             zsh_timeline,
             zsh_timeline_index: 0,
+            open_parens: ParenStack::default(),
+            opened_paren: None,
+            closed_paren: None,
+            pattern_text_end: 0,
+            word_start_offset: 0,
+            word_brace_depth: 0,
             #[cfg(feature = "benchmarking")]
             benchmark_counters: None,
         }
@@ -86,12 +92,45 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Re-lex from source `offset`; refused while a heredoc tail replay is active.
+    pub(in crate::parser) fn rewind_to_source_offset(
+        &mut self,
+        offset: usize,
+        expected_offset: usize,
+    ) -> bool {
+        if !self.reinject_buf.is_empty()
+            || self.reinject_resume_offset.is_some()
+            || self.offset != expected_offset
+            || offset > self.offset
+            || !self.input.is_char_boundary(offset)
+        {
+            return false;
+        }
+
+        self.offset = offset;
+        self.cursor = Cursor::new(&self.input[offset..]);
+        if let Some(timeline) = self.zsh_timeline.as_ref() {
+            while self.zsh_timeline_index > 0
+                && timeline.entries[self.zsh_timeline_index - 1].offset > offset
+            {
+                self.zsh_timeline_index -= 1;
+            }
+        }
+        true
+    }
+
     pub(in crate::parser) fn sync_offset_to_cursor(&mut self) {
         if self.reinject_buf.is_empty()
             && let Some(offset) = self.reinject_resume_offset.take()
         {
             self.offset = offset;
         }
+    }
+
+    pub(in crate::parser) fn rewind_from_cursor_to_source_offset(&mut self, offset: usize) -> bool {
+        self.sync_offset_to_cursor();
+        let cursor_offset = self.input.len() - self.cursor.rest().len();
+        self.rewind_to_source_offset(offset, cursor_offset)
     }
 
     /// Get the next token kind from the input.
@@ -218,6 +257,49 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// The quote of a `$'...'` or `$"..."` opener at the cursor, looking past `\<newline>` pairs.
+    /// zsh has no `$"..."`, so there a `$` before `"` stays plain text.
+    pub(in crate::parser) fn dollar_quote_after_continuations(&mut self) -> Option<char> {
+        if self.peek_char() != Some('$') {
+            return None;
+        }
+        let quote = {
+            let mut chars = self.lookahead_chars().skip(1);
+            loop {
+                match chars.next()? {
+                    '\\' if chars.next() == Some('\n') => {}
+                    quote @ ('\'' | '"') => break quote,
+                    _ => return None,
+                }
+            }
+        };
+        (quote == '\'' || self.current_zsh_options().is_none()).then_some(quote)
+    }
+
+    /// Consumes a `$'` or `$"` opener, including any `\<newline>` pairs after the `$`.
+    pub(in crate::parser) fn consume_dollar_quote_opener(&mut self) {
+        self.advance();
+        while self.peek_char() == Some('\\') && self.second_char() == Some('\n') {
+            self.advance();
+            self.advance();
+        }
+        self.advance();
+    }
+
+    /// Drops `\<newline>` pairs from the word, as the shell does before reading the expansion.
+    pub(in crate::parser) fn skip_line_continuations_into(
+        &mut self,
+        capture: &mut Option<String>,
+        start: Position,
+    ) {
+        while self.peek_char() == Some('\\') && self.second_char() == Some('\n') {
+            let capture_end = self.current_position();
+            self.ensure_capture_from_source(capture, start, capture_end);
+            self.advance();
+            self.advance();
+        }
+    }
+
     pub(in crate::parser) fn push_capture_char(capture: &mut Option<String>, ch: char) {
         if let Some(text) = capture.as_mut() {
             text.push(ch);
@@ -228,6 +310,15 @@ impl<'a> Lexer<'a> {
         if let Some(current) = capture.as_mut() {
             current.push_str(text);
         }
+    }
+
+    pub(in crate::parser) fn zsh_syntax_enabled(&self) -> bool {
+        self.initial_zsh_options.is_some() || self.zsh_timeline.is_some()
+    }
+
+    /// zsh spells "ignore noclobber" as a trailing `|` or `!` on output redirects.
+    pub(in crate::parser) fn is_zsh_clobber_suffix(&self, ch: Option<char>) -> bool {
+        matches!(ch, Some('|' | '!')) && self.zsh_syntax_enabled()
     }
 
     pub(in crate::parser) fn current_zsh_options(&mut self) -> Option<&ZshOptionState> {
@@ -258,11 +349,6 @@ impl<'a> Lexer<'a> {
             .is_some_and(|options| options.rc_quotes.is_definitely_on())
     }
 
-    pub(in crate::parser) fn ignore_braces_enabled(&mut self) -> bool {
-        self.current_zsh_options()
-            .is_some_and(|options| options.ignore_braces.is_definitely_on())
-    }
-
     pub(in crate::parser) fn ignore_close_braces_enabled(&mut self) -> bool {
         self.current_zsh_options().is_some_and(|options| {
             options.ignore_braces.is_definitely_on()
@@ -270,24 +356,75 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    pub(in crate::parser) fn brace_ccl_enabled(&mut self) -> bool {
+    pub(in crate::parser) fn zsh_bare_glob_groups_enabled(&mut self) -> bool {
         self.current_zsh_options()
-            .is_some_and(|options| options.brace_ccl.is_definitely_on())
+            .is_some_and(|options| !options.sh_glob.is_definitely_on())
     }
 
     pub(in crate::parser) fn should_treat_hash_as_word_char(&mut self) -> bool {
-        if !self.comments_enabled() {
+        if !self.comments_enabled() || self.offset < self.pattern_text_end {
             return true;
         }
-        self.reinject_buf.is_empty()
-            && (self
-                .input
-                .get(..self.offset)
-                .and_then(|prefix| prefix.chars().next_back())
-                .is_some_and(|prev| {
-                    !prev.is_whitespace() && !matches!(prev, ';' | '|' | '&' | '<' | '>')
-                })
-                || self.is_inside_unclosed_double_paren_on_line())
+        for (paren_end, hash_is_word) in
+            [self.opened_paren, self.closed_paren].into_iter().flatten()
+        {
+            if paren_end == self.offset {
+                return hash_is_word;
+            }
+        }
+        // Replayed heredoc tails keep source offsets, so zsh can apply the same rule as any line.
+        (self.reinject_buf.is_empty() || self.zsh_syntax_enabled())
+            && (self.previous_source_char().is_some_and(|prev| {
+                !prev.is_whitespace() && !matches!(prev, ';' | '|' | '&' | '<' | '>')
+            }) || !self.open_parens.is_empty()
+                && self.is_inside_unclosed_double_paren_on_line())
+    }
+
+    /// Classifies the `(` at the cursor from the source before it, as the shell's own lexer would.
+    pub(super) fn open_paren_kind(&self) -> ParenKind {
+        const ZSH_WORDS_BEFORE_COMMAND: &[&str] = &[
+            "if", "then", "else", "elif", "do", "while", "until", "!", "time", "coproc", "{",
+        ];
+        let before = self.input.get(..self.offset).unwrap_or_default();
+        if before.ends_with('=') {
+            return if self.zsh_syntax_enabled() {
+                ParenKind::ZshArrayBody
+            } else {
+                ParenKind::WordText
+            };
+        }
+        if !self.zsh_syntax_enabled() {
+            return ParenKind::Command;
+        }
+        let before = before.trim_end_matches([' ', '\t']);
+        let word_start = before
+            .rfind([' ', '\t', '\n', ';', '&', '|', '(', ')', '<', '>'])
+            .map_or(0, |index| index + 1);
+        let previous_word = &before[word_start..];
+        let empty_parens = self
+            .lookahead_chars()
+            .skip(1)
+            .find(|ch| !matches!(ch, ' ' | '\t'))
+            == Some(')');
+        if previous_word.is_empty()
+            || empty_parens
+            || ZSH_WORDS_BEFORE_COMMAND.contains(&previous_word)
+        {
+            ParenKind::Command
+        } else {
+            ParenKind::GlobGroup
+        }
+    }
+
+    pub(in crate::parser) fn previous_source_char(&self) -> Option<char> {
+        self.input
+            .get(..self.offset)
+            .and_then(|prefix| prefix.chars().next_back())
+    }
+
+    /// Lets the parser mark source-scanned pattern text, where `#` after a group is a glob operator.
+    pub(in crate::parser) fn mark_pattern_text_until(&mut self, offset: usize) {
+        self.pattern_text_end = self.pattern_text_end.max(offset);
     }
 
     pub(in crate::parser) fn current_word_text<'b>(
@@ -298,22 +435,6 @@ impl<'a> Lexer<'a> {
         capture
             .as_deref()
             .unwrap_or(&self.input[start.offset()..self.offset])
-    }
-
-    pub(in crate::parser) fn current_word_surface_is_single_char(
-        &self,
-        start: Position,
-        capture: &Option<String>,
-        target: char,
-    ) -> bool {
-        let text = self.current_word_text(start, capture);
-        if !text.contains('\x00') {
-            let mut encoded = [0; 4];
-            return text == target.encode_utf8(&mut encoded);
-        }
-
-        let mut chars = text.chars().filter(|&ch| ch != '\x00');
-        matches!((chars.next(), chars.next()), (Some(ch), None) if ch == target)
     }
 
     pub(in crate::parser) fn current_word_surface_last_char<'b>(

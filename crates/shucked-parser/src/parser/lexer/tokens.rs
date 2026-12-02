@@ -29,6 +29,8 @@ impl<'a> Lexer<'a> {
         preserve_comments: bool,
     ) -> Option<LexedToken<'a>> {
         let ch = self.peek_char()?;
+        self.word_start_offset = self.offset;
+        self.word_brace_depth = 0;
 
         match ch {
             '\n' => {
@@ -73,10 +75,12 @@ impl<'a> Lexer<'a> {
                     Some(LexedToken::punctuation(TokenKind::And))
                 } else if self.second_char() == Some('>') {
                     if self.third_char() == Some('>') {
-                        self.consume_ascii_chars(3);
+                        let len = 3 + usize::from(self.is_zsh_clobber_suffix(self.fourth_char()));
+                        self.consume_ascii_chars(len);
                         Some(LexedToken::punctuation(TokenKind::RedirectBothAppend))
                     } else {
-                        self.consume_ascii_chars(2);
+                        let len = 2 + usize::from(self.is_zsh_clobber_suffix(self.third_char()));
+                        self.consume_ascii_chars(len);
                         Some(LexedToken::punctuation(TokenKind::RedirectBoth))
                     }
                 } else if self.second_char() == Some('|') {
@@ -92,21 +96,34 @@ impl<'a> Lexer<'a> {
             }
             '>' => {
                 if self.second_char() == Some('>') {
-                    if self.third_char() == Some('|') {
-                        self.consume_ascii_chars(3);
+                    if self.zsh_syntax_enabled() && self.third_char() == Some('&') {
+                        let len = 3 + usize::from(self.is_zsh_clobber_suffix(self.fourth_char()));
+                        self.consume_ascii_chars(len);
+                        Some(LexedToken::punctuation(TokenKind::RedirectBothAppend))
                     } else {
-                        self.consume_ascii_chars(2);
+                        let third = self.third_char();
+                        let clobber = self.is_zsh_clobber_suffix(third);
+                        self.consume_ascii_chars(2 + usize::from(clobber));
+                        Some(LexedToken::punctuation(TokenKind::RedirectAppend))
                     }
-                    Some(LexedToken::punctuation(TokenKind::RedirectAppend))
-                } else if self.second_char() == Some('|') {
+                } else if self.second_char() == Some('|')
+                    || self.is_zsh_clobber_suffix(self.second_char())
+                {
                     self.consume_ascii_chars(2);
                     Some(LexedToken::punctuation(TokenKind::Clobber))
                 } else if self.second_char() == Some('(') {
                     self.consume_ascii_chars(2);
+                    self.open_parens.push(ParenKind::WordText);
+                    self.opened_paren = Some((self.offset, false));
                     Some(LexedToken::punctuation(TokenKind::ProcessSubOut))
                 } else if self.second_char() == Some('&') {
-                    self.consume_ascii_chars(2);
-                    Some(LexedToken::punctuation(TokenKind::DupOutput))
+                    if self.is_zsh_clobber_suffix(self.third_char()) {
+                        self.consume_ascii_chars(3);
+                        Some(LexedToken::punctuation(TokenKind::RedirectBoth))
+                    } else {
+                        self.consume_ascii_chars(2);
+                        Some(LexedToken::punctuation(TokenKind::DupOutput))
+                    }
                 } else {
                     self.consume_ascii_chars(1);
                     Some(LexedToken::punctuation(TokenKind::RedirectOut))
@@ -129,63 +146,68 @@ impl<'a> Lexer<'a> {
                     Some(LexedToken::punctuation(TokenKind::RedirectReadWrite))
                 } else if self.second_char() == Some('(') {
                     self.consume_ascii_chars(2);
+                    self.open_parens.push(ParenKind::WordText);
+                    self.opened_paren = Some((self.offset, false));
                     Some(LexedToken::punctuation(TokenKind::ProcessSubIn))
                 } else if self.second_char() == Some('&') {
                     self.consume_ascii_chars(2);
                     Some(LexedToken::punctuation(TokenKind::DupInput))
+                } else if self.zsh_numeric_range_len(0).is_some() {
+                    self.read_word()
                 } else {
                     self.consume_ascii_chars(1);
                     Some(LexedToken::punctuation(TokenKind::RedirectIn))
                 }
             }
             '(' => {
+                let kind = self.open_paren_kind();
                 if self.second_char() == Some('(') {
                     self.consume_ascii_chars(2);
+                    let outer = match kind {
+                        ParenKind::GlobGroup => ParenKind::Command,
+                        kind => kind,
+                    };
+                    self.open_parens.push(outer);
+                    self.open_parens.push(ParenKind::Command);
                     Some(LexedToken::punctuation(TokenKind::DoubleLeftParen))
                 } else {
                     self.consume_ascii_chars(1);
+                    let kind = self.open_parens.push(kind);
+                    self.opened_paren = Some((self.offset, kind == ParenKind::GlobGroup));
                     Some(LexedToken::punctuation(TokenKind::LeftParen))
                 }
             }
             ')' => {
-                if self.second_char() == Some(')') {
+                let (kind, hash_is_word) = if self.second_char() == Some(')') {
                     self.consume_ascii_chars(2);
-                    Some(LexedToken::punctuation(TokenKind::DoubleRightParen))
+                    self.open_parens.pop();
+                    (TokenKind::DoubleRightParen, self.open_parens.pop())
                 } else {
                     self.consume_ascii_chars(1);
-                    Some(LexedToken::punctuation(TokenKind::RightParen))
-                }
+                    (TokenKind::RightParen, self.open_parens.pop())
+                };
+                self.closed_paren = Some((self.offset, hash_is_word));
+                Some(LexedToken::punctuation(kind))
             }
             '{' => {
-                let start = self.current_position();
-                if self.ignore_braces_enabled() {
-                    self.consume_ascii_chars(1);
-                    match self.peek_char() {
-                        Some(' ') | Some('\t') | Some('\n') | None => {
-                            Some(LexedToken::borrowed_word(TokenKind::Word, "{", None))
-                        }
-                        _ => self.read_word_starting_with("{", start),
-                    }
-                } else if self.looks_like_brace_expansion() {
-                    // Look ahead to see if this is a brace expansion like {a,b,c} or {1..5}
-                    // vs a brace group like { cmd; }
-                    // Note: { must be followed by space/newline to be a brace group
-                    self.read_brace_expansion_word()
-                } else if self.is_brace_group_start() {
+                if self.is_brace_group_start() {
                     self.advance();
                     Some(LexedToken::punctuation(TokenKind::LeftBrace))
-                } else if self.brace_literal_starts_case_pattern_delimiter() {
-                    self.read_word_starting_with("{", start)
                 } else {
-                    self.read_brace_literal_word()
+                    self.read_word()
                 }
             }
             '}' => {
-                self.consume_ascii_chars(1);
-                if self.ignore_close_braces_enabled() {
-                    Some(LexedToken::borrowed_word(TokenKind::Word, "}", None))
-                } else {
+                // A word that is just `}` is the closing reserved word; the parser decides by position.
+                if Self::char_ends_brace_word(self.second_char()) {
+                    self.consume_ascii_chars(1);
+                    return Some(LexedToken::punctuation(TokenKind::RightBrace));
+                }
+                let word = self.read_word();
+                if self.offset == self.word_start_offset + 1 {
                     Some(LexedToken::punctuation(TokenKind::RightBrace))
+                } else {
+                    word
                 }
             }
             '[' => {

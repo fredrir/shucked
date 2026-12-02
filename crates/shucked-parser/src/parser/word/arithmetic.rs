@@ -49,6 +49,7 @@ impl<'a> Parser<'a> {
             self.dialect,
             self.max_depth.saturating_sub(self.current_depth),
             self.fuel,
+            &self.deferred_diagnostics,
         )
         .map(Some)
         .map_err(|error| match error {
@@ -66,6 +67,7 @@ impl<'a> Parser<'a> {
             self.dialect,
             self.max_depth.saturating_sub(self.current_depth),
             self.fuel,
+            &self.deferred_diagnostics,
         )
     }
 
@@ -88,6 +90,7 @@ impl<'a> Parser<'a> {
                     self.dialect,
                     self.max_depth.saturating_sub(self.current_depth),
                     self.fuel,
+                    &self.deferred_diagnostics,
                 )
                 .ok()?;
                 Some(ArithmeticArg {

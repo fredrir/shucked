@@ -7,12 +7,7 @@ pub(super) fn stmt_semicolon_terminator_starts_on_continuation_line(
     let Some(terminator_span) = stmt.terminator_span else {
         return false;
     };
-    let render_end = stmt
-        .redirects
-        .last()
-        .map(|redirect| redirect.span.end.offset())
-        .unwrap_or_else(|| command_format_span(&stmt.command).end.offset());
-    source_map.contains_newline_between(render_end, terminator_span.start.offset())
+    source_map.contains_newline_between(stmt.span.end.offset(), terminator_span.start.offset())
 }
 
 pub(super) fn stmt_rendered_end_line_after_format(

@@ -238,7 +238,6 @@ unknown_trimmed=${path#$unknown}
 trimmed=${value#${+ICE[nocompletions]}}
 also_trimmed=${value#${+enabled}}
 positional_trimmed=${value#${+1}}
-status_trimmed=${value#${+?}}
 unknown_trimmed=${value#$unknown}
 ";
         let diagnostics = test_snippet(

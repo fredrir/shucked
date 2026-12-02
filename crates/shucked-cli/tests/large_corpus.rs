@@ -1256,6 +1256,7 @@ fn zsh_diagnostic_corpus_matches_baseline() {
     let baseline = load_zsh_diagnostic_corpus_baseline();
     let manifest = load_zsh_diagnostic_corpus_manifest(&cfg.corpus_dir);
     let visible_root = tempfile::tempdir().expect("create visible zsh diagnostic corpus root");
+    let sandbox = tempfile::tempdir().expect("create zsh diagnostic shuck sandbox");
     let mut failures = Vec::new();
     let (visible_repos, expose_failures) =
         expose_zsh_diagnostic_repos(&cfg.corpus_dir, visible_root.path(), &manifest);
@@ -1276,6 +1277,7 @@ fn zsh_diagnostic_corpus_matches_baseline() {
         };
 
         let output = match run_zsh_diagnostic_shuck_check(
+            sandbox.path(),
             visible_root.path(),
             visible_repo_dir,
             cfg.timeout,
@@ -1886,15 +1888,43 @@ fn copy_zsh_diagnostic_repo(source: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn isolated_shucked(root: &Path) -> Command {
+    let home = root.join("home");
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin("shucked"));
+    command
+        .current_dir(root)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", root.join("xdg-config"))
+        .env("XDG_CACHE_HOME", root.join("xdg-cache"))
+        .env("APPDATA", root.join("appdata").join("Roaming"))
+        .env("LOCALAPPDATA", root.join("appdata").join("Local"))
+        .env("SHUCKED_CONFIG_HOME", root.join("user-config"));
+    for name in [
+        "SHUCKED_CACHE_DIR",
+        "SHUCKED_OUTPUT_FORMAT",
+        "SHUCK_SHELLCHECK_COMPAT",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+        "CLICOLOR",
+        "NO_COLOR",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
 fn run_zsh_diagnostic_shuck_check(
+    sandbox: &Path,
     visible_root: &Path,
     repo_dir: &Path,
     timeout: Duration,
 ) -> Result<Output, String> {
     let plugin_args = zsh_diagnostic_plugin_args(visible_root);
+    let mut command = isolated_shucked(sandbox);
     let repo_dir = repo_dir.to_path_buf();
     run_with_timeout("shuck", timeout, move || {
-        Command::new(assert_cmd::cargo::cargo_bin("shucked"))
+        command
             .args(["check", "--no-cache", "--output-format", "json-lines"])
             .args(&plugin_args)
             .arg(&repo_dir)

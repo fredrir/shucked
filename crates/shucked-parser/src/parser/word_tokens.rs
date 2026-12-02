@@ -26,15 +26,7 @@ impl<'a> Parser<'a> {
             let source_backed = segment.span().is_some() && !token.flags.is_synthetic();
             let content_span = Self::segment_content_span(segment, span);
             let raw_text = segment.as_str();
-            let use_source_slice = source_backed
-                && match segment.kind() {
-                    LexedWordSegmentKind::Plain => {
-                        segment.text_is_source_backed()
-                            || raw_text.contains("${") && raw_text.contains('/')
-                            || !raw_text.contains("$(")
-                    }
-                    _ => segment.text_is_source_backed(),
-                };
+            let use_source_slice = source_backed && Self::segment_decodes_from_source(segment);
             let text = if use_source_slice {
                 content_span.slice(self.input)
             } else {
@@ -95,6 +87,11 @@ impl<'a> Parser<'a> {
             .span()
             .or_else(|| segment.wrapper_span())
             .unwrap_or(fallback)
+    }
+
+    /// Unquoted text always decodes from source so word-part spans stay on source positions.
+    fn segment_decodes_from_source(segment: &LexedWordSegment<'_>) -> bool {
+        matches!(segment.kind(), LexedWordSegmentKind::Plain) || segment.text_is_source_backed()
     }
 
     pub(super) fn segment_wrapper_span(segment: &LexedWordSegment<'_>, fallback: Span) -> Span {
@@ -173,15 +170,7 @@ impl<'a> Parser<'a> {
             let wrapper_span = Self::segment_wrapper_span(segment, span);
             let source_backed = segment.span().is_some() && !token.flags.is_synthetic();
             let raw_text = segment.as_str();
-            let use_source_slice = source_backed
-                && match segment.kind() {
-                    LexedWordSegmentKind::Plain => {
-                        segment.text_is_source_backed()
-                            || raw_text.contains("${") && raw_text.contains('/')
-                            || !raw_text.contains("$(")
-                    }
-                    _ => segment.text_is_source_backed(),
-                };
+            let use_source_slice = source_backed && Self::segment_decodes_from_source(segment);
             let text = if use_source_slice {
                 content_span.slice(self.input)
             } else {
@@ -192,9 +181,7 @@ impl<'a> Parser<'a> {
                 && matches!(
                     segment.kind(),
                     LexedWordSegmentKind::DoubleQuoted | LexedWordSegmentKind::DollarDoubleQuoted
-                )
-                && (!text.contains("$(") || text.contains("$(("))
-            {
+                ) {
                 content_span.slice(self.input)
             } else {
                 text
@@ -287,15 +274,7 @@ impl<'a> Parser<'a> {
             };
             let wrapper_span = segment.wrapper_span().unwrap_or(content_span);
             let source_backed = segment.span().is_some() && !token.flags.is_synthetic();
-            let use_source_slice = source_backed
-                && match segment.kind() {
-                    LexedWordSegmentKind::Plain => {
-                        segment.text_is_source_backed()
-                            || raw_text.contains("${") && raw_text.contains('/')
-                            || !raw_text.contains("$(")
-                    }
-                    _ => segment.text_is_source_backed(),
-                };
+            let use_source_slice = source_backed && Self::segment_decodes_from_source(segment);
             let text = if use_source_slice {
                 content_span.slice(self.input)
             } else {
@@ -333,8 +312,13 @@ impl<'a> Parser<'a> {
                 }
                 LexedWordSegmentKind::DoubleQuoted | LexedWordSegmentKind::DollarDoubleQuoted => {
                     if Self::word_text_needs_parse(text) {
+                        let decode_text = if source_backed {
+                            content_span.slice(self.input)
+                        } else {
+                            text
+                        };
                         let inner = self.decode_quoted_segment_text(
-                            text,
+                            decode_text,
                             content_span,
                             content_span.start,
                             source_backed,
@@ -479,23 +463,32 @@ impl<'a> Parser<'a> {
             .map(|word| (Name::from(word), self.current_span))
     }
 
-    pub(super) fn current_static_token_text(&self) -> Option<(String, bool)> {
+    pub(super) fn current_token_has_quoting(&self) -> bool {
+        self.current_token.as_ref().is_some_and(|token| {
+            matches!(token.kind, TokenKind::LiteralWord | TokenKind::QuotedWord)
+                || token.word().is_some_and(|word| {
+                    word.segments().any(|segment| {
+                        segment.kind() != LexedWordSegmentKind::Plain
+                            || segment.as_str().contains('\x00')
+                    })
+                })
+        })
+    }
+
+    pub(super) fn current_static_token_text(&self) -> Option<String> {
         let token = self.current_token.as_ref()?;
         let raw_text = token.word_string()?;
-        let text_had_escape_markers = raw_text.contains('\x00');
-        let text = if text_had_escape_markers {
+        let text = if raw_text.contains('\x00') {
             raw_text.replace('\x00', "")
         } else {
             raw_text
         };
 
         match token.kind {
-            TokenKind::LiteralWord => Some((text, true)),
-            TokenKind::QuotedWord if !Self::word_text_needs_parse(&text) => Some((text, true)),
-            TokenKind::Word if !Self::word_text_needs_parse(&text) => Some((
-                text,
-                token.flags.has_cooked_text() || text_had_escape_markers,
-            )),
+            TokenKind::LiteralWord => Some(text),
+            TokenKind::QuotedWord | TokenKind::Word if !Self::word_text_needs_parse(&text) => {
+                Some(text)
+            }
             _ => None,
         }
     }

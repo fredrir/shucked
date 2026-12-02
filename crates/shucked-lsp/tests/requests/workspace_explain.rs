@@ -401,6 +401,8 @@ fn cancelled_reference_requests_return_no_locations_or_partial_result_warning() 
 #[test]
 fn zsh_startup_glob_connects_numbered_modules_in_load_order() {
     let root = tempfile::tempdir().unwrap();
+    // A project config keeps a user-level lint config out of the C001 checks below.
+    std::fs::write(root.path().join("shucked.toml"), "").unwrap();
     let directory = root.path().join("modules");
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(
@@ -561,40 +563,66 @@ fn startup_file_sources_before_the_assignment_do_not_warn_or_hide_the_definition
     // A typical zsh startup file loads plugins through sources the index cannot
     // follow and only then configures history. Navigation from the assignment
     // must stay silent and complete: nothing sourced earlier can read the value.
+    // An empty pinned home keeps a real plugin install on the test machine out.
+    let home = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
+    crate::handlers::workspace_functions::with_test_home_dir(home.path(), || {
+        let (mut session, client, messages) = session(root.path());
+        let source = "export ZSH=\"$HOME/.oh-my-zsh\"\n\
+                      source \"$ZSH/oh-my-zsh.sh\"\n\
+                      [[ -f \"$HOME/.fzf.zsh\" ]] && source \"$HOME/.fzf.zsh\"\n\
+                      HISTSIZE=100000\n\
+                      SAVEHIST=100000\n\
+                      echo \"$SAVEHIST\"\n";
+        let uri = open(&mut session, &root.path().join(".zshrc"), source);
+        let selected = position(&uri, 4, 2);
+        let locations = references(&session, &client, selected.clone(), true);
+        assert_eq!(locations.len(), 2, "{locations:?}");
+        assert!(
+            !messages.try_iter().any(
+                |message| matches!(message, lsp_server::Message::Notification(notification)
+                if notification.method == "window/showMessage")
+            ),
+            "no notice should be shown when every unfollowed source runs before the assignment"
+        );
+        let params = types::GotoDefinitionParams {
+            text_document_position_params: selected,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let snapshot =
+            Definition::snapshot(&session, &params, RequestCancellationToken::default()).unwrap();
+        let definition = Definition::run_with_snapshot(snapshot, &client, params)
+            .unwrap()
+            .expect("the assignment is its own definition even with conditional sources above");
+        let types::GotoDefinitionResponse::Scalar(location) = definition else {
+            panic!("expected a single definition: {definition:?}");
+        };
+        assert_eq!(location.uri, uri);
+        assert_eq!(location.range.start.line, 4);
+    });
+}
+
+#[test]
+fn reads_in_a_loaded_plugin_before_the_assignment_do_not_warn() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("plugins.zsh"),
+        "source \"$PLUGIN\"\necho \"$SAVEHIST\"\n",
+    )
+    .unwrap();
     let (mut session, client, messages) = session(root.path());
-    let source = "export ZSH=\"$HOME/.oh-my-zsh\"\n\
-                  source \"$ZSH/oh-my-zsh.sh\"\n\
-                  [[ -f \"$HOME/.fzf.zsh\" ]] && source \"$HOME/.fzf.zsh\"\n\
-                  HISTSIZE=100000\n\
-                  SAVEHIST=100000\n\
-                  echo \"$SAVEHIST\"\n";
+    let source = "source plugins.zsh\nSAVEHIST=100000\necho \"$SAVEHIST\"\n";
     let uri = open(&mut session, &root.path().join(".zshrc"), source);
-    let selected = position(&uri, 4, 2);
-    let locations = references(&session, &client, selected.clone(), true);
+    let locations = references(&session, &client, position(&uri, 1, 2), true);
     assert_eq!(locations.len(), 2, "{locations:?}");
     assert!(
         !messages.try_iter().any(
             |message| matches!(message, lsp_server::Message::Notification(notification)
             if notification.method == "window/showMessage")
         ),
-        "no notice should be shown when every unfollowed source runs before the assignment"
+        "a read that runs before the assignment cannot make its references incomplete"
     );
-    let params = types::GotoDefinitionParams {
-        text_document_position_params: selected,
-        work_done_progress_params: Default::default(),
-        partial_result_params: Default::default(),
-    };
-    let snapshot =
-        Definition::snapshot(&session, &params, RequestCancellationToken::default()).unwrap();
-    let definition = Definition::run_with_snapshot(snapshot, &client, params)
-        .unwrap()
-        .expect("the assignment is its own definition even with conditional sources above");
-    let types::GotoDefinitionResponse::Scalar(location) = definition else {
-        panic!("expected a single definition: {definition:?}");
-    };
-    assert_eq!(location.uri, uri);
-    assert_eq!(location.range.start.line, 4);
 }
 
 #[test]

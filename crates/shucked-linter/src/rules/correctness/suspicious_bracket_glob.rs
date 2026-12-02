@@ -238,14 +238,14 @@ if [ \"$ARCH\" = \"x86_64\" ]; then :; fi
     fn reports_zsh_brace_ccl_word_like_character_classes_from_facts() {
         let source = "\
 setopt brace_ccl
-{appname} arg
+print -r -- {appname} arg
 echo {appname}
 opt=brace_ccl
 setopt \"$opt\"
-{dynamicc} arg
+print -r -- {dynamicc} arg
 echo {dynamicc}
 unsetopt brace_ccl
-{appname} arg
+print -r -- {appname} arg
 echo {appname}
 ";
         let diagnostics = test_snippet(

@@ -142,6 +142,11 @@ impl<'a, 'idx, 'observer> SemanticModelBuilder<'a, 'idx, 'observer> {
                     var_ref.name_span,
                 );
             }
+            ConditionalExpr::Module(expr) => {
+                for word in std::iter::once(&expr.name).chain(&expr.operands) {
+                    self.visit_word_into(word, WordVisitKind::Conditional, flow, nested_regions);
+                }
+            }
             ConditionalExpr::Parenthesized(_) => unreachable!("parentheses should be stripped"),
         }
     }

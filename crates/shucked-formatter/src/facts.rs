@@ -11,14 +11,14 @@ use rustc_hash::FxHashMap as HashMap;
 use shucked_ast::{
     AlwaysCommand, AnonymousFunctionCommand, ArithmeticCommand, ArithmeticExpr, ArithmeticExprNode,
     ArithmeticForCommand, ArithmeticLvalue, Assignment, AssignmentValue, BinaryCommand, BinaryOp,
-    BourneParameterExpansion, CaseCommand, CaseItem, Command, CommandSubstitutionSyntax,
-    CompoundCommand, ConditionalCommand, ConditionalExpr, CoprocCommand, DeclOperand, File,
-    ForCommand, ForeachCommand, FunctionDef, Heredoc, HeredocBody, HeredocBodyPart,
-    HeredocBodyPartNode, IfCommand, ParameterExpansion, ParameterExpansionSyntax, ParameterOp,
-    Pattern, PatternPart, Redirect, RedirectKind, RedirectTarget, RepeatCommand, SelectCommand,
-    Span, Stmt, StmtSeq, StmtTerminator, Subscript, TimeCommand, UntilCommand, VarRef,
-    WhileCommand, Word, WordPart, WordPartNode, ZshExpansionOperation, ZshExpansionTarget,
-    ZshGlobSegment,
+    BourneParameterExpansion, BraceGroupCommand, CaseCommand, CaseItem, Command,
+    CommandSubstitutionSyntax, CompoundCommand, ConditionalCommand, ConditionalExpr, CoprocCommand,
+    DeclOperand, File, ForCommand, ForeachCommand, FunctionDef, Heredoc, HeredocBody,
+    HeredocBodyPart, HeredocBodyPartNode, IfCommand, ParameterExpansion, ParameterExpansionSyntax,
+    ParameterOp, Pattern, PatternPart, Redirect, RedirectKind, RedirectTarget, RepeatCommand,
+    SelectCommand, Span, Stmt, StmtSeq, StmtTerminator, Subscript, SubshellCommand, TimeCommand,
+    UntilCommand, VarRef, WhileCommand, Word, WordPart, WordPartNode, ZshExpansionOperation,
+    ZshExpansionTarget, ZshGlobSegment,
 };
 use shucked_ast::{TextRange, TextSize};
 use shucked_indexer::{
@@ -205,8 +205,12 @@ impl LayoutClassifier {
             CompoundCommand::Until(command) => LayoutCompoundCommand::Until(command),
             CompoundCommand::Case(command) => LayoutCompoundCommand::Case(command),
             CompoundCommand::Select(command) => LayoutCompoundCommand::Select(command),
-            CompoundCommand::Subshell(body) => LayoutCompoundCommand::Subshell(body),
-            CompoundCommand::BraceGroup(body) => LayoutCompoundCommand::BraceGroup(body),
+            CompoundCommand::Subshell(SubshellCommand { body, .. }) => {
+                LayoutCompoundCommand::Subshell(body)
+            }
+            CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) => {
+                LayoutCompoundCommand::BraceGroup(body)
+            }
             CompoundCommand::Arithmetic(command) => LayoutCompoundCommand::Arithmetic(command),
             CompoundCommand::Time(command) => LayoutCompoundCommand::Time(command),
             CompoundCommand::Conditional(command) => LayoutCompoundCommand::Conditional(command),
@@ -658,6 +662,9 @@ impl<'source, 'annotations> LayoutAnnotationPass<'source, 'annotations> {
                     ZshExpansionTarget::Word(word) => self.annotations.word_summary(word),
                     ZshExpansionTarget::Empty => LayoutSummary::default(),
                 };
+                for subscript in &syntax.chained_subscripts {
+                    summary.merge(self.subscript_layout(subscript));
+                }
                 for modifier in &syntax.modifiers {
                     if let Some(word) = modifier.argument_word_ast() {
                         summary.merge(self.annotations.word_summary(word));
@@ -821,6 +828,13 @@ impl<'source, 'annotations> LayoutAnnotationPass<'source, 'annotations> {
             }
             ConditionalExpr::Pattern(pattern) => self.pattern_layout(pattern),
             ConditionalExpr::VarRef(reference) => self.var_ref_layout(reference),
+            ConditionalExpr::Module(expression) => {
+                let mut summary = self.annotations.word_summary(&expression.name);
+                for operand in &expression.operands {
+                    summary.merge(self.annotations.word_summary(operand));
+                }
+                summary
+            }
         }
     }
 
@@ -969,7 +983,11 @@ impl<'source, 'annotations> LayoutAnnotationPass<'source, 'annotations> {
             {
                 self.command_contains_multistatement_pipeline_brace_group(command, in_pipeline)
             }
-            Command::Compound(CompoundCommand::BraceGroup(body)) if in_pipeline => body.len() > 1,
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }))
+                if in_pipeline =>
+            {
+                body.len() > 1
+            }
             _ => false,
         }
     }
@@ -1003,7 +1021,7 @@ impl AstVisitor for LayoutAnnotationPass<'_, '_> {
 
         let mut summary = self
             .command_layout(&stmt.command)
-            .with_comments(!stmt.leading_comments.is_empty() || stmt.inline_comment.is_some());
+            .with_comments(stmt_owns_comments(stmt));
         for redirect in &stmt.redirects {
             summary.merge(self.redirect_layout(redirect));
         }
@@ -1021,6 +1039,26 @@ impl AstVisitor for LayoutAnnotationPass<'_, '_> {
         let summary = self.word_layout(word);
         self.annotations.words.insert(key, summary);
     }
+}
+
+// Continuations that raw rendering drops leave no string lines, so the next pass sees a structural word.
+fn word_continuations_are_dropped_by_raw_rendering(
+    word: &Word,
+    source: &str,
+    options: &ResolvedShellFormatOptions,
+) -> bool {
+    raw_word_source_slice(word, source).is_some_and(|raw| {
+        raw.contains("\\\n")
+            && !word_part_nodes_any(&word.parts, &mut |part| {
+                word_part_has_multiline_literal_source_with_sequence_layout(
+                    &part.kind,
+                    part.span,
+                    source,
+                    &mut |_| LayoutSummary::default(),
+                )
+            })
+            && !crate::word::raw_preservation_survives_its_own_output(word, raw, source, options)
+    })
 }
 
 fn word_has_multiline_literal_source_with_sequence_layout(
@@ -1686,6 +1724,7 @@ struct FormatterFactsBuilder<'source, 'options> {
     facts: FormatterFacts<'source>,
     layout: LayoutAnnotations,
     comment_attachments: CommentAttachmentModel<'source>,
+    sequence_comment_floors: HashMap<FactSpan, usize>,
 }
 
 impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
@@ -1696,6 +1735,13 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
     ) -> Self {
         let source_map = SourceMap::from_indexer(source, &indexer, options.keep_padding());
         let comment_attachments = CommentAttachmentModel::from_indexer(&source_map, &indexer);
+        source_map.set_formatted_code_widths(
+            crate::streaming::comments_alignment::formatted_inline_comment_code_widths(
+                &source_map,
+                comment_attachments.comments(),
+                options,
+            ),
+        );
         let comments = CommentFacts::new(source, &source_map, &comment_attachments);
 
         Self {
@@ -1714,10 +1760,14 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
             },
             layout: LayoutAnnotations::default(),
             comment_attachments,
+            sequence_comment_floors: HashMap::default(),
         }
     }
 
     fn build(mut self, file: &File) -> FormatterFacts<'source> {
+        // File-level comments belong to the root sequence even before its first statement.
+        self.sequence_comment_floors
+            .insert(FactSpan::from(file.body.span), 0);
         let _ = self.visit_sequence(&file.body, None, None);
         self.facts
     }
@@ -1749,6 +1799,16 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
     }
 
     fn visit_compound_body_site(&mut self, site: CompoundBodySite<'_>) -> LayoutSummary {
+        if site.open_keyword() == Some("do")
+            && let Some(do_start) = site.open_keyword_start(self.source)
+            && let Some(comment) =
+                loop_header_separator_suffix_comment(do_start, self.source, self.source_map())
+        {
+            let do_span = self
+                .source_map()
+                .span_for_offsets(do_start, do_start + "do".len());
+            self.facts.comments.insert_suffix_comment(do_span, comment);
+        }
         if let Some(open) = site.group_open_char() {
             self.record_inline_group_sequence(site.body(), open, matching_group_close(open));
         }
@@ -1856,6 +1916,12 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
                         .group_attachment_span
                         .map(|span| span.start.offset().saturating_add(open.len_utf8()))
                 })
+                .or_else(|| {
+                    sequence.is_empty().then(|| {
+                        self.source_map()
+                            .empty_group_open_end_offset(sequence.span.start.offset(), open)
+                    })?
+                })
         } else {
             site.open_end_offset
         };
@@ -1886,7 +1952,18 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
             .map(|span| span.end.offset())
             .or(site.upper_bound);
 
-        let comment_lower_bound = sequence_comment_lower_bound(sequence, self.source_map());
+        let mut comment_lower_bound = sequence_comment_lower_bound(sequence, self.source_map());
+        if let Some(floor) = self
+            .sequence_comment_floors
+            .get(&FactSpan::from(sequence.span))
+        {
+            comment_lower_bound = comment_lower_bound.min(*floor);
+        }
+        if sequence.is_empty()
+            && let Some(open_end_offset) = facts.open_end_offset
+        {
+            comment_lower_bound = comment_lower_bound.min(open_end_offset);
+        }
         let lower_bound = group_attachment_span
             .map(|span| span.start.offset().min(comment_lower_bound))
             .unwrap_or(comment_lower_bound);
@@ -1978,7 +2055,7 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
 
         let mut layout = self
             .visit_command(&stmt.command)
-            .with_comments(!stmt.leading_comments.is_empty() || stmt.inline_comment.is_some());
+            .with_comments(stmt_owns_comments(stmt));
         layout.merge(redirect_layout);
         self.layout.statements.insert(site.key, layout);
 
@@ -2027,7 +2104,7 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
                 render_span,
                 rendered_start_line,
                 rendered_end_line,
-                has_trailing_comment: stmt_has_trailing_comment(stmt, self.source_map()),
+                has_trailing_comment: stmt_has_trailing_comment(stmt),
                 preserve_verbatim,
                 contains_heredoc,
             },
@@ -2234,6 +2311,19 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
             shucked_ast::IfSyntax::Brace {
                 left_brace_span, ..
             } => Some(left_brace_span.start.offset()),
+            // Mixed zsh forms render verbatim, so their parts only need to claim their comments.
+            shucked_ast::IfSyntax::Mixed { .. } => {
+                let mut summary = self.visit_sequence(&command.condition, None, None);
+                summary.merge(self.visit_sequence(&command.then_branch, None, None));
+                for (condition, body) in &command.elif_branches {
+                    summary.merge(self.visit_sequence(condition, None, None));
+                    summary.merge(self.visit_sequence(body, None, None));
+                }
+                if let Some(else_branch) = &command.else_branch {
+                    summary.merge(self.visit_sequence(else_branch, None, None));
+                }
+                return summary;
+            }
         };
         let mut summary = self.visit_sequence(&command.condition, condition_upper_bound, None);
         let brace_syntax = matches!(command.syntax, shucked_ast::IfSyntax::Brace { .. });
@@ -2429,9 +2519,24 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
 
     fn visit_function_body(&mut self, body: &Stmt, function_end_offset: usize) -> LayoutSummary {
         if let Some(site) = CompoundBodySite::function_group_body(body, function_end_offset) {
+            // Own-line comments between the function header and its group render inside the group.
+            if let Some(floor) = body
+                .leading_comments
+                .iter()
+                .filter(|comment| {
+                    self.source_map()
+                        .source_comment(**comment)
+                        .is_some_and(|comment| !comment.inline())
+                })
+                .map(|comment| usize::from(comment.range.start()))
+                .min()
+            {
+                self.sequence_comment_floors
+                    .insert(FactSpan::from(site.body().span), floor);
+            }
             let summary = self
                 .visit_compound_body_site(site)
-                .with_comments(!body.leading_comments.is_empty() || body.inline_comment.is_some());
+                .with_comments(stmt_owns_comments(body));
             self.layout
                 .statements
                 .insert(FactSpan::from(stmt_span(body)), summary);
@@ -2505,6 +2610,13 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
             ConditionalExpr::Word(word) | ConditionalExpr::Regex(word) => self.visit_word(word),
             ConditionalExpr::Pattern(pattern) => self.visit_pattern(pattern),
             ConditionalExpr::VarRef(reference) => self.visit_var_ref(reference),
+            ConditionalExpr::Module(expression) => {
+                let mut summary = self.visit_word(&expression.name);
+                for operand in &expression.operands {
+                    summary.merge(self.visit_word(operand));
+                }
+                summary
+            }
         }
     }
 
@@ -2548,7 +2660,7 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
         layout.contains_multiline_literal_source =
             word_has_multiline_literal_source_with_sequence_layout(word, self.source, |body| {
                 self.layout.sequence(body)
-            });
+            }) && !word_continuations_are_dropped_by_raw_rendering(word, self.source, self.options);
         layout.contains_heredoc = false;
         layout.contains_multistatement_pipeline_brace_group = false;
         self.layout.words.insert(word_key, layout);
@@ -2965,7 +3077,11 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
             {
                 self.command_contains_multistatement_pipeline_brace_group(command, in_pipeline)
             }
-            Command::Compound(CompoundCommand::BraceGroup(body)) if in_pipeline => body.len() > 1,
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }))
+                if in_pipeline =>
+            {
+                body.len() > 1
+            }
             _ => false,
         }
     }
@@ -3227,6 +3343,12 @@ fn pipeline_has_explicit_line_break(
     }
 
     false
+}
+
+fn stmt_owns_comments(stmt: &Stmt) -> bool {
+    !stmt.leading_comments.is_empty()
+        || !stmt.interior_comments.is_empty()
+        || stmt.inline_comment.is_some()
 }
 
 fn sequence_comment_lower_bound(sequence: &StmtSeq, source_map: &SourceMap<'_>) -> usize {
@@ -3682,6 +3804,28 @@ fn condition_separator_suffix_comment<'source>(
     source_map.source_comment_for_offsets(comment_start, comment_start + comment.len())
 }
 
+/// An inline comment ending the line before a `do` that starts its own line, as in `while x # note`.
+fn loop_header_separator_suffix_comment<'source>(
+    do_start: usize,
+    source: &'source str,
+    source_map: &SourceMap<'source>,
+) -> Option<SourceComment<'source>> {
+    let before_do = source.get(..do_start)?;
+    let header_end = before_do
+        .trim_end_matches([' ', '\t', '\r', '\n', ';'])
+        .len();
+    let (line_start, _) = source_map.line_bounds_for_offset(header_end.checked_sub(1)?)?;
+    let comment = source_map.first_source_comment_between(line_start, header_end)?;
+    let code_before = source.get(line_start..comment.span().start.offset())?;
+    let after_comment = source.get(comment.span().end.offset()..do_start)?;
+    (!code_before.trim_matches([' ', '\t']).is_empty()
+        && after_comment.contains('\n')
+        && after_comment
+            .chars()
+            .all(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n' | ';')))
+    .then_some(comment)
+}
+
 fn condition_stmt_command_end(stmt: &Stmt) -> usize {
     let mut end = command_format_span(&stmt.command).end.offset();
     if end == 0 {
@@ -3754,7 +3898,10 @@ mod tests {
 
     fn first_brace_group(file: &shucked_ast::File) -> &StmtSeq {
         match &file.body[0].command {
-            Command::Compound(CompoundCommand::BraceGroup(commands)) => commands,
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+                body: commands,
+                ..
+            })) => commands,
             _ => panic!("expected brace group"),
         }
     }
@@ -3816,7 +3963,11 @@ mod tests {
         let body = match &file.body[0].command {
             Command::Function(function) => match function.body.as_ref() {
                 Stmt {
-                    command: Command::Compound(CompoundCommand::BraceGroup(commands)),
+                    command:
+                        Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+                            body: commands,
+                            ..
+                        })),
                     ..
                 } => commands,
                 _ => panic!("expected brace group"),
@@ -3824,7 +3975,10 @@ mod tests {
             _ => panic!("expected function"),
         };
         let inner = match &body[0].command {
-            Command::Compound(CompoundCommand::BraceGroup(commands)) => commands,
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+                body: commands,
+                ..
+            })) => commands,
             _ => panic!("expected inner brace group"),
         };
 
@@ -4069,7 +4223,10 @@ mod tests {
             _ => panic!("expected function"),
         };
         let function_body = match &function.body.command {
-            Command::Compound(CompoundCommand::BraceGroup(commands)) => commands,
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+                body: commands,
+                ..
+            })) => commands,
             _ => panic!("expected brace group function body"),
         };
         let if_command = match &function_body[3].command {
@@ -4078,7 +4235,10 @@ mod tests {
         };
         let condition_stmt = &if_command.condition[0];
         let subshell = match &condition_stmt.command {
-            Command::Compound(CompoundCommand::Subshell(commands)) => commands,
+            Command::Compound(CompoundCommand::Subshell(SubshellCommand {
+                body: commands,
+                ..
+            })) => commands,
             _ => panic!("expected subshell condition"),
         };
 
@@ -4122,7 +4282,9 @@ mod tests {
         let Command::Function(function) = &file.body[0].command else {
             panic!("expected function");
         };
-        let Command::Compound(CompoundCommand::BraceGroup(body)) = &function.body.command else {
+        let Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })) =
+            &function.body.command
+        else {
             panic!("expected brace group body");
         };
         let sequence = facts.sequence(body, Some(function.span.end.offset()));
@@ -4141,7 +4303,10 @@ mod tests {
         let (file, facts) = build_facts(source);
 
         let subshell = match &file.body[0].command {
-            Command::Compound(CompoundCommand::Subshell(commands)) => commands,
+            Command::Compound(CompoundCommand::Subshell(SubshellCommand {
+                body: commands,
+                ..
+            })) => commands,
             _ => panic!("expected subshell"),
         };
         let attachment_span = group_attachment_span_with_heredoc(

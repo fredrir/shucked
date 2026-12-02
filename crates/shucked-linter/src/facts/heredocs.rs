@@ -4,7 +4,6 @@ use super::*;
 pub(crate) fn build_heredoc_fact_summary(
     commands: &[CommandFact<'_>],
     locator: Locator<'_>,
-    file_end: usize,
 ) -> HeredocFactSummary {
     let source = locator.source();
     let mut summary = HeredocFactSummary::default();
@@ -36,9 +35,10 @@ pub(crate) fn build_heredoc_fact_summary(
             let Some(heredoc) = redirect.heredoc() else {
                 continue;
             };
-            let reaches_file_end = heredoc.body.span.end.offset() == file_end;
-            if reaches_file_end {
-                summary.heredoc_missing_end_spans.push(redirect.span);
+            if !heredoc.terminated {
+                summary
+                    .heredoc_missing_end_facts
+                    .push((redirect.span, heredoc.body.span.end.offset()));
             }
 
             let delimiter = heredoc.delimiter.cooked.as_str();
@@ -53,6 +53,11 @@ pub(crate) fn build_heredoc_fact_summary(
                 locator,
             ) {
                 summary.heredoc_end_space_spans.push(span);
+                if let Some(blanks) = trailing_blank_span(span, locator) {
+                    summary
+                        .heredoc_trailing_blank_closer_facts
+                        .push((redirect.span, blanks));
+                }
             }
 
             if redirect.kind == RedirectKind::HereDocStrip {
@@ -65,7 +70,7 @@ pub(crate) fn build_heredoc_fact_summary(
                     ));
             }
 
-            if !reaches_file_end {
+            if heredoc.terminated {
                 continue;
             }
 
@@ -174,6 +179,18 @@ pub(crate) fn has_misquoted_heredoc_close(
         .map(|raw_line| normalized_heredoc_line(raw_line, strip_tabs).0)
         .filter(|candidate_line| *candidate_line != delimiter)
         .any(|candidate_line| is_quoted_delimiter_variant(candidate_line, delimiter))
+}
+
+fn trailing_blank_span(start: Span, locator: Locator<'_>) -> Option<Span> {
+    let start_offset = start.start.offset();
+    let blanks_len = locator
+        .source()
+        .get(start_offset..)?
+        .bytes()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    let end = locator.position_at_offset(start_offset + blanks_len)?;
+    Some(Span::from_positions(start.start, end))
 }
 
 pub(crate) fn heredoc_end_space_span(

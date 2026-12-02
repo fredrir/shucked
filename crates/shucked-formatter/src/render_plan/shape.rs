@@ -1,5 +1,6 @@
 use shucked_ast::{
-    Command, CompoundCommand, IfCommand, IfSyntax, Span, Stmt, StmtSeq, StmtTerminator,
+    BraceGroupCommand, Command, CompoundCommand, IfCommand, IfSyntax, Span, Stmt, StmtSeq,
+    StmtTerminator, SubshellCommand,
 };
 
 use crate::command::{stmt_format_span, stmt_span};
@@ -164,9 +165,25 @@ pub(crate) fn can_inline_group(
     };
 
     can_inline_stmt(context, command)
+        && !stmt_contains_multi_statement_group(command)
         && can_inline_body(context, commands, stmt_span(command))
         && (stmt_span(command).start.line() == stmt_span(command).end.line()
             || group_delimiters_attach_to_wrapped_body(context, commands, open_char))
+}
+
+// A nested group with several statements always opens onto its own lines, so its parent cannot stay inline.
+fn stmt_contains_multi_statement_group(stmt: &Stmt) -> bool {
+    match &stmt.command {
+        Command::Binary(binary) => {
+            stmt_contains_multi_statement_group(&binary.left)
+                || stmt_contains_multi_statement_group(&binary.right)
+        }
+        Command::Compound(
+            CompoundCommand::Subshell(SubshellCommand { body, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }),
+        ) => body.len() > 1 || body.iter().any(stmt_contains_multi_statement_group),
+        _ => false,
+    }
 }
 
 pub(crate) fn group_has_inline_source_shape(
@@ -207,16 +224,18 @@ pub(crate) fn can_inline_source_line_subshell(
         return false;
     };
     if context.facts.sequence(commands, upper_bound).has_comments()
+        || stmt_contains_multi_statement_group(stmt)
         || context.facts.stmt(stmt).preserve_verbatim()
         || context.facts.stmt(stmt).has_trailing_comment()
     {
         return false;
     }
-    if commands.span.start.line() != commands.span.end.line() {
-        return false;
-    }
-
-    true
+    let close_line = context
+        .facts
+        .sequence(commands, upper_bound)
+        .group_attachment_span()
+        .map_or(commands.span.end.line(), |span| span.end.line());
+    commands.span.start.line() == close_line
 }
 
 pub(crate) fn can_format_multiline_subshell_inline(
@@ -233,6 +252,7 @@ pub(crate) fn can_format_multiline_subshell_inline(
         .group_open_suffix_span()
         .is_some()
         || context.facts.sequence(commands, upper_bound).has_comments()
+        || matches!(stmt.command, Command::Binary(_)) && stmt_contains_multi_statement_group(stmt)
     {
         return false;
     }
@@ -278,7 +298,9 @@ pub(crate) fn body_starts_with_inline_do_brace_group(
     context: RenderContext<'_, '_>,
     body: &StmtSeq,
 ) -> bool {
-    let Some(CompoundCommand::BraceGroup(commands)) = single_unadorned_compound_stmt(body) else {
+    let Some(CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. })) =
+        single_unadorned_compound_stmt(body)
+    else {
         return false;
     };
     let Some(group_span) = context
@@ -312,7 +334,10 @@ pub(crate) fn inline_do_brace_group_done_separator(
     let [stmt] = body.as_slice() else {
         return "; ";
     };
-    let Command::Compound(CompoundCommand::BraceGroup(commands)) = &stmt.command else {
+    let Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+        body: commands, ..
+    })) = &stmt.command
+    else {
         return "; ";
     };
     let Some(group_span) = context
@@ -377,7 +402,7 @@ fn command_allows_done_without_semicolon(command: &Command) -> bool {
 fn compound_allows_done_without_semicolon(command: &CompoundCommand) -> bool {
     match command {
         CompoundCommand::Case(_) => true,
-        CompoundCommand::BraceGroup(commands) => {
+        CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => {
             brace_group_last_stmt_allows_done_without_semicolon(commands)
         }
         CompoundCommand::For(command) => {

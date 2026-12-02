@@ -101,7 +101,8 @@ fn numeric_comparison_redirect_diagnostic(
         | RedirectKind::HereString
         | RedirectKind::DupOutput
         | RedirectKind::DupInput
-        | RedirectKind::OutputBoth => return None,
+        | RedirectKind::OutputBoth
+        | RedirectKind::AppendBoth => return None,
     };
 
     let target = redirect_data.word_target()?;

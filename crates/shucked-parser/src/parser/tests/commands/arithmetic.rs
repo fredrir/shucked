@@ -313,7 +313,7 @@ fn test_double_left_paren_command_closed_with_spaced_right_parens_parses_as_subs
     let script = Parser::new(input).parse().unwrap().file;
 
     let (compound, redirects) = expect_compound(&script.body[0]);
-    let AstCompoundCommand::Subshell(commands) = compound else {
+    let AstCompoundCommand::Subshell(SubshellCommand { body: commands, .. }) = compound else {
         panic!("expected outer subshell");
     };
     assert!(redirects.is_empty());
@@ -322,4 +322,66 @@ fn test_double_left_paren_command_closed_with_spaced_right_parens_parses_as_subs
         commands[0].command,
         AstCommand::Compound(AstCompoundCommand::Subshell(_))
     ));
+}
+
+#[test]
+fn test_dollar_double_paren_is_arithmetic_only_when_first_unbalanced_close_is_doubled() {
+    for (input, arithmetic) in [
+        ("echo $(( echo 1\necho 2\n) )\n", false),
+        ("echo $(( 1 + (2) ))\n", true),
+        ("echo $(((1)+2))\n", true),
+        ("echo $(( ${#a[@]} ))\n", true),
+    ] {
+        let script = Parser::new(input).parse().unwrap().file;
+        let part = &expect_simple(&script.body[0]).args[0].parts[0].kind;
+        assert_eq!(
+            matches!(part, WordPart::ArithmeticExpansion { .. }),
+            arithmetic,
+            "{input:?}"
+        );
+        if !arithmetic {
+            assert!(
+                matches!(part, WordPart::CommandSubstitution { .. }),
+                "{input:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_bash_double_paren_is_arithmetic_only_when_first_unbalanced_close_is_doubled() {
+    let input = "((test x = x-g) || (test y = x-O2)); echo done\n";
+    let script = Parser::new(input).parse().unwrap().file;
+    assert_eq!(script.body.len(), 2);
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::Subshell(body) = compound else {
+        panic!("expected subshell around the || list");
+    };
+    let list = expect_binary(&body.body[0]);
+    assert_eq!(list.op, BinaryOp::Or);
+
+    for (input, arithmetic) in [
+        ("((( 1 )) && echo yes)\n", false),
+        ("((( 1 ))) && echo yes\n", true),
+        ("(( (2) + 1 ))\n", true),
+        ("((echo a))\n", true),
+        ("(('a)'))\n", true),
+        ("((echo a); (echo b))\n", false),
+    ] {
+        let script = Parser::new(input).parse().unwrap().file;
+        let command = match &script.body[0].command {
+            AstCommand::Binary(binary) => &binary.left.command,
+            command => command,
+        };
+        let AstCommand::Compound(compound) = command else {
+            panic!("expected compound command for {input:?}");
+        };
+        assert_eq!(
+            matches!(compound, AstCompoundCommand::Arithmetic(_)),
+            arithmetic,
+            "{input:?}"
+        );
+    }
+
+    assert!(Parser::new("((a) + 1)\n").parse().is_err());
 }

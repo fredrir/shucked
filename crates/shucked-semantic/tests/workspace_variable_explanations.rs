@@ -187,6 +187,23 @@ fn unknown_source_before_the_assignment_cannot_hide_reads() {
 }
 
 #[test]
+fn earlier_reads_behind_unknown_sources_in_a_loaded_file_cannot_hide_reads() {
+    let files = [
+        (
+            "zshrc",
+            "source plugins.zsh\nSAVEHIST=100000\necho \"$SAVEHIST\"\n",
+        ),
+        ("plugins.zsh", "source \"$PLUGIN\"\necho \"$SAVEHIST\"\n"),
+    ];
+    let details = explain(&files, 0, "source plugins.zsh\n".len() + 1);
+    assert_eq!(details.definitions.len(), 1);
+    assert_eq!(details.references.len(), 1);
+    assert!(details.references[0].path.ends_with("zshrc"));
+    assert!(!details.incomplete, "{details:?}");
+    assert!(details.unfollowed_sources.is_empty());
+}
+
+#[test]
 fn unknown_source_after_the_assignment_is_reported_as_unfollowed() {
     let files = [(
         "zshrc",

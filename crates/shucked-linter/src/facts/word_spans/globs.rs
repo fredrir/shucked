@@ -165,7 +165,10 @@ pub fn conditional_extglob_span(expression: &ConditionalExpr, source: &str) -> O
         ConditionalExpr::Unary(expr) => conditional_extglob_span(&expr.expr, source),
         ConditionalExpr::Parenthesized(expr) => conditional_extglob_span(&expr.expr, source),
         ConditionalExpr::Pattern(pattern) => pattern_extglob_span(pattern, source),
-        ConditionalExpr::Word(_) | ConditionalExpr::Regex(_) | ConditionalExpr::VarRef(_) => None,
+        ConditionalExpr::Word(_)
+        | ConditionalExpr::Regex(_)
+        | ConditionalExpr::VarRef(_)
+        | ConditionalExpr::Module(_) => None,
     }
 }
 
@@ -185,6 +188,10 @@ pub fn conditional_array_subscript_span(
         }
         ConditionalExpr::Pattern(pattern) => pattern_array_subscript_span(pattern, source),
         ConditionalExpr::VarRef(reference) => var_ref_subscript_span(reference),
+        ConditionalExpr::Module(expr) => expr
+            .operands
+            .iter()
+            .find_map(|operand| word_array_subscript_span(operand, source)),
     }
 }
 
@@ -328,7 +335,10 @@ pub(crate) fn collect_conditional_suspicious_bracket_glob_spans(
         ConditionalExpr::Pattern(pattern) => {
             collect_pattern_suspicious_bracket_glob_spans(pattern, source, spans);
         }
-        ConditionalExpr::Word(_) | ConditionalExpr::Regex(_) | ConditionalExpr::VarRef(_) => {}
+        ConditionalExpr::Word(_)
+        | ConditionalExpr::Regex(_)
+        | ConditionalExpr::VarRef(_)
+        | ConditionalExpr::Module(_) => {}
     }
 }
 

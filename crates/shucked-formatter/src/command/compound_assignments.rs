@@ -3,6 +3,8 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MultilineCompoundAssignmentLayout {
     pub(crate) lines: Vec<String>,
+    /// Lines that start inside quoted text and must be written without indentation.
+    pub(crate) verbatim: Vec<bool>,
     pub(crate) open_inline: bool,
     pub(crate) close_inline: bool,
 }
@@ -11,7 +13,7 @@ pub(crate) fn multiline_compound_assignment_layout(
     assignment: &Assignment,
     source: &str,
 ) -> Option<MultilineCompoundAssignmentLayout> {
-    let AssignmentValue::Compound(_) = &assignment.value else {
+    let AssignmentValue::Compound(array) = &assignment.value else {
         return None;
     };
 
@@ -27,20 +29,24 @@ pub(crate) fn multiline_compound_assignment_layout(
     }
 
     let body = &slice[open + 1..close];
+    let body_start = assignment.span.start.offset() + open + 1;
     let open_line = body.split_once('\n').map_or(body, |(line, _)| line);
     let close_line = body.rsplit_once('\n').map_or(body, |(_, line)| line);
-    let mut raw_lines = body
-        .lines()
-        .map(|line| line.trim_end_matches([' ', '\t', '\r']))
+    let mut source_lines = body_lines_with_offsets(body, body_start);
+    let mut raw_lines = source_lines
+        .iter()
+        .map(|(line, _)| line.trim_end_matches([' ', '\t', '\r']))
         .collect::<Vec<_>>();
     if open_line.trim().is_empty() && raw_lines.first().is_some_and(|line| line.is_empty()) {
         raw_lines.remove(0);
+        source_lines.remove(0);
     }
     if close_line.trim().is_empty()
         && raw_lines.last().is_some_and(|line| line.is_empty())
         && !body.ends_with('\n')
     {
         raw_lines.pop();
+        source_lines.pop();
     }
     let common_indent =
         multiline_compound_assignment_common_body_indent(&raw_lines, !open_line.trim().is_empty());
@@ -69,12 +75,136 @@ pub(crate) fn multiline_compound_assignment_layout(
     }
     let mut lines = normalize_multiline_compound_assignment_command_substitutions(lines);
     restore_multiline_compound_assignment_heredoc_tails(&mut lines, &raw_lines);
+    let verbatim =
+        restore_multiline_compound_assignment_quoted_text(&mut lines, &source_lines, array);
+    if !open_line.trim().is_empty()
+        && let Some(first) = lines.first_mut()
+        && first.starts_with('#')
+    {
+        first.insert(0, ' ');
+    }
 
     (!lines.is_empty()).then_some(MultilineCompoundAssignmentLayout {
         lines,
+        verbatim,
         open_inline: !open_line.trim().is_empty(),
         close_inline: !close_line.trim().is_empty(),
     })
+}
+
+fn body_lines_with_offsets(body: &str, body_start: usize) -> Vec<(&str, usize)> {
+    let mut offset = body_start;
+    body.split('\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len() + 1;
+            (line, start)
+        })
+        .take(body.lines().count())
+        .collect()
+}
+
+/// Text inside quotes is content, so it keeps its source indentation, trailing blanks and backslashes.
+fn restore_multiline_compound_assignment_quoted_text(
+    lines: &mut [String],
+    source_lines: &[(&str, usize)],
+    array: &ArrayExpr,
+) -> Vec<bool> {
+    let mut verbatim = vec![false; lines.len()];
+    let mut quoted = Vec::new();
+    for element in &array.elements {
+        collect_quoted_text_ranges(&array_elem_parts(element).1.parts, &mut quoted);
+    }
+    if quoted.is_empty() {
+        return verbatim;
+    }
+    let range_at = |offset: usize| {
+        quoted
+            .iter()
+            .find(|range| range.content_start <= offset && offset < range.content_end)
+    };
+    for (index, (line, &(source_line, start))) in lines.iter_mut().zip(source_lines).enumerate() {
+        let source_line = source_line.trim_end_matches('\r');
+        let newline = start + source_line.len();
+        let ends_inside = range_at(newline).is_some();
+        if let Some(range) = start.checked_sub(1).and_then(&range_at) {
+            let quoted_len = range
+                .content_end
+                .saturating_sub(start)
+                .min(source_line.len());
+            let (content, tail) = source_line.split_at(quoted_len);
+            let tail = if ends_inside {
+                tail.to_string()
+            } else {
+                normalize_multiline_compound_assignment_spacing(
+                    trim_multiline_compound_assignment_line_continuation(tail),
+                )
+            };
+            *line = format!("{content}{tail}");
+            verbatim[index] = true;
+        } else if let Some(range) = range_at(newline) {
+            let head_len = range.open.saturating_sub(start).min(source_line.len());
+            let (head, content) = source_line.split_at(head_len);
+            let head = normalize_multiline_compound_assignment_spacing(
+                head.trim_start_matches([' ', '\t']),
+            );
+            *line = format!("{head}{content}");
+        }
+    }
+    verbatim
+}
+
+struct QuotedTextRange {
+    open: usize,
+    content_start: usize,
+    content_end: usize,
+}
+
+fn collect_quoted_text_ranges(parts: &[WordPartNode], ranges: &mut Vec<QuotedTextRange>) {
+    for part in parts {
+        match &part.kind {
+            WordPart::SingleQuoted { value, .. } => {
+                let span = value.span();
+                ranges.push(QuotedTextRange {
+                    open: part.span.start.offset(),
+                    content_start: span.start.offset(),
+                    content_end: span.end.offset(),
+                });
+            }
+            WordPart::DoubleQuoted { parts, dollar } => {
+                let open = part.span.start.offset();
+                let mut content_start = open + 1 + usize::from(*dollar);
+                for inner in parts {
+                    if matches!(
+                        inner.kind,
+                        WordPart::CommandSubstitution { .. } | WordPart::ProcessSubstitution { .. }
+                    ) {
+                        ranges.push(QuotedTextRange {
+                            open,
+                            content_start,
+                            content_end: inner.span.start.offset(),
+                        });
+                        content_start = inner.span.end.offset();
+                    }
+                }
+                ranges.push(QuotedTextRange {
+                    open,
+                    content_start,
+                    content_end: part.span.end.offset().saturating_sub(1),
+                });
+            }
+            WordPart::Parameter(_) | WordPart::ParameterExpansion { .. }
+                if part.span.start.line() != part.span.end.line() =>
+            {
+                ranges.push(QuotedTextRange {
+                    open: part.span.start.offset(),
+                    content_start: part.span.start.offset() + 1,
+                    content_end: part.span.end.offset().saturating_sub(1),
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 fn restore_multiline_compound_assignment_heredoc_tails(

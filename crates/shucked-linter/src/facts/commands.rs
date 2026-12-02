@@ -154,7 +154,9 @@ impl<'a> CommandFact<'a> {
     }
 
     pub fn body_name_word(&self) -> Option<&'a Word> {
-        self.normalized.body_name_word()
+        self.normalized
+            .body_name_word()
+            .filter(|word| word.span.start.offset() != word.span.end.offset())
     }
 
     pub fn body_word_span(&self) -> Option<Span> {
@@ -247,6 +249,10 @@ impl<'facts, 'a> CommandFactRef<'facts, 'a> {
 
     pub fn span_in_source(self, source: &str) -> Span {
         self.fact.span_in_source(source)
+    }
+
+    pub(crate) fn statement_deletion_span(self, source: &str) -> Span {
+        statement_deletion_span(self.stmt(), self.span(), source)
     }
 
     pub fn redirects(self) -> &'a [Redirect] {
@@ -1140,7 +1146,8 @@ pub(crate) fn collect_own_scope_name_read_uses(
             | RedirectKind::HereString
             | RedirectKind::DupOutput
             | RedirectKind::DupInput
-            | RedirectKind::OutputBoth => {}
+            | RedirectKind::OutputBoth
+            | RedirectKind::AppendBoth => {}
         }
     }
 }
@@ -1265,6 +1272,7 @@ pub(crate) fn command_has_file_output_redirect(command: CommandFactRef<'_, '_>) 
                 | RedirectKind::Clobber
                 | RedirectKind::Append
                 | RedirectKind::OutputBoth
+                | RedirectKind::AppendBoth
         ) && redirect
             .analysis()
             .is_some_and(|analysis| analysis.is_file_target())
@@ -1690,6 +1698,52 @@ pub(crate) fn sort_and_dedup_spans(spans: &mut Vec<Span>) {
     spans.sort_by_key(|span| (span.start.offset(), span.end.offset()));
 }
 
+pub(crate) fn statement_deletion_span(stmt: &Stmt, command_span: Span, source: &str) -> Span {
+    let command_end = if matches!(stmt.terminator, Some(StmtTerminator::Semicolon)) {
+        stmt.terminator_span
+            .map_or(command_span.end, |span| span.end)
+    } else {
+        command_span.end
+    };
+    let line_start = source[..command_span.start.offset()]
+        .rfind('\n')
+        .map_or(0, |offset| offset + 1);
+    let starts_line = source[line_start..command_span.start.offset()]
+        .bytes()
+        .all(|byte| matches!(byte, b' ' | b'\t'));
+    let delete_start = if starts_line {
+        line_start
+    } else {
+        command_span.start.offset()
+    };
+
+    let line_end = source[command_end.offset()..]
+        .find('\n')
+        .map_or(source.len(), |offset| command_end.offset() + offset);
+    let suffix = &source[command_end.offset()..line_end];
+    let delete_end = if starts_line && suffix.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
+        line_end.saturating_add((line_end < source.len()) as usize)
+    } else {
+        command_end.offset()
+    };
+
+    let delete_start_position = Position::at(
+        command_span.start.line(),
+        command_span
+            .start
+            .column()
+            .saturating_sub(command_span.start.offset() - delete_start),
+        delete_start,
+    );
+    let delete_end_position = if delete_end == command_end.offset() {
+        command_end
+    } else {
+        command_end.advanced_by(&source[command_end.offset()..delete_end])
+    };
+
+    Span::from_positions(delete_start_position, delete_end_position)
+}
+
 pub(crate) fn trim_trailing_whitespace_span(span: Span, source: &str) -> Span {
     let text = span.slice(source);
     let trimmed = text.trim_end_matches(char::is_whitespace);
@@ -1765,9 +1819,8 @@ pub(crate) fn compound_span(command: &CompoundCommand) -> Span {
         CompoundCommand::Until(command) => command.span,
         CompoundCommand::Case(command) => command.span,
         CompoundCommand::Select(command) => command.span,
-        CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
-            commands.span
-        }
+        CompoundCommand::Subshell(command) => command.span,
+        CompoundCommand::BraceGroup(command) => command.span,
         CompoundCommand::Arithmetic(command) => command.span,
         CompoundCommand::Time(command) => command.span,
         CompoundCommand::Conditional(command) => command.span,

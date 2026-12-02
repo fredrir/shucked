@@ -36,9 +36,11 @@ fn command_verbatim_span(command: &Command, source_map: &SourceMap<'_>) -> Span 
         Command::Compound(command) => compound_verbatim_span(command, source_map),
         Command::Function(command) => function_header_span(command)
             .merge(function_body_verbatim_span(&command.body, source_map)),
-        Command::AnonymousFunction(command) => anonymous_function_header_span(command)
-            .merge(function_body_verbatim_span(&command.body, source_map))
-            .merge(words_span(&command.args)),
+        Command::AnonymousFunction(command) => merge_non_empty_span(
+            anonymous_function_header_span(command)
+                .merge(function_body_verbatim_span(&command.body, source_map)),
+            words_span(&command.args),
+        ),
     }
 }
 
@@ -96,7 +98,8 @@ fn compound_span(command: &CompoundCommand) -> Span {
         CompoundCommand::Until(command) => command.span,
         CompoundCommand::Case(command) => command.span,
         CompoundCommand::Select(command) => command.span,
-        CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => commands
+        CompoundCommand::Subshell(SubshellCommand { body: commands, .. })
+        | CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => commands
             .iter()
             .map(stmt_span)
             .reduce(Span::merge)
@@ -111,10 +114,10 @@ fn compound_span(command: &CompoundCommand) -> Span {
 
 fn compound_verbatim_span(command: &CompoundCommand, source_map: &SourceMap<'_>) -> Span {
     match command {
-        CompoundCommand::Subshell(commands) => {
+        CompoundCommand::Subshell(SubshellCommand { body: commands, .. }) => {
             group_verbatim_span_impl(commands.as_slice(), source_map, '(', ')')
         }
-        CompoundCommand::BraceGroup(commands) => {
+        CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => {
             group_verbatim_span_impl(commands.as_slice(), source_map, '{', '}')
         }
         _ => compound_verbatim_span_from_children(command, source_map),
@@ -170,7 +173,7 @@ fn simple_command_format_span(command: &SimpleCommand) -> Span {
     for assignment in &command.assignments {
         span = merge_non_empty_span(span, assignment.span);
     }
-    if !command.name.parts.is_empty() {
+    if command.has_name() {
         span = merge_non_empty_span(span, command.name.span);
     }
     for argument in &command.args {
@@ -292,9 +295,10 @@ pub(crate) fn function_attachment_span(command: &FunctionDef) -> Span {
 }
 
 pub(crate) fn anonymous_function_attachment_span(command: &AnonymousFunctionCommand) -> Span {
-    anonymous_function_header_span(command)
-        .merge(stmt_span(&command.body))
-        .merge(words_span(&command.args))
+    merge_non_empty_span(
+        anonymous_function_header_span(command).merge(stmt_span(&command.body)),
+        words_span(&command.args),
+    )
 }
 
 pub(crate) fn function_header_span(command: &FunctionDef) -> Span {
@@ -318,7 +322,8 @@ pub(crate) fn words_span(words: &[shucked_ast::Word]) -> Span {
 
 pub(crate) fn compound_format_span(command: &CompoundCommand) -> Span {
     match command {
-        CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => commands
+        CompoundCommand::Subshell(SubshellCommand { body: commands, .. })
+        | CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => commands
             .iter()
             .map(stmt_format_span)
             .reduce(Span::merge)

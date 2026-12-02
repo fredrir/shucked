@@ -1,9 +1,10 @@
 use shucked_ast::{
     ArithmeticExpr, ArithmeticExprNode, ArithmeticLvalue, ArrayElem, Assignment, AssignmentValue,
-    BourneParameterExpansion, BuiltinCommand, Command, CompoundCommand, ConditionalExpr,
-    DeclOperand, File, ForSyntax, ForeachSyntax, HeredocBody, HeredocBodyPart, IfSyntax,
-    ParameterExpansion, ParameterExpansionSyntax, Pattern, PatternPart, Redirect, RedirectTarget,
-    RepeatSyntax, Span, Stmt, StmtSeq, TextRange, TextSize, VarRef, Word, WordPart,
+    BourneParameterExpansion, BraceGroupCommand, BuiltinCommand, Command, CompoundCommand,
+    ConditionalExpr, DeclOperand, File, ForSyntax, ForeachSyntax, HeredocBody, HeredocBodyPart,
+    IfSyntax, ParameterExpansion, ParameterExpansionSyntax, Pattern, PatternPart, Redirect,
+    RedirectTarget, RepeatSyntax, Span, Stmt, StmtSeq, SubshellCommand, TextRange, TextSize,
+    VarRef, Word, WordPart,
 };
 
 /// The source delimiter that closes a parsed shell compound command.
@@ -17,6 +18,8 @@ pub enum CloseDelimiterKind {
     Esac,
     /// The `}` delimiter for brace-backed compound bodies.
     RightBrace,
+    /// The `end` delimiter for zsh `foreach ... end` loops.
+    End,
 }
 
 impl CloseDelimiterKind {
@@ -26,6 +29,7 @@ impl CloseDelimiterKind {
             Self::Done => "done",
             Self::Esac => "esac",
             Self::RightBrace => "}",
+            Self::End => "end",
         }
     }
 }
@@ -232,19 +236,16 @@ impl<'source> CloseDelimiterCollector<'source> {
     fn visit_compound(&mut self, command: &CompoundCommand) {
         match command {
             CompoundCommand::If(command) => {
-                match command.syntax {
-                    IfSyntax::ThenFi { fi_span, .. } => {
-                        self.push_span(command.span, CloseDelimiterKind::Fi, fi_span);
+                let kind = match command.syntax {
+                    IfSyntax::ThenFi { .. } | IfSyntax::Mixed { fi_span: Some(_) } => {
+                        CloseDelimiterKind::Fi
                     }
-                    IfSyntax::Brace {
-                        right_brace_span, ..
-                    } => {
-                        self.push_span(
-                            command.span,
-                            CloseDelimiterKind::RightBrace,
-                            right_brace_span,
-                        );
+                    IfSyntax::Brace { .. } | IfSyntax::Mixed { fi_span: None } => {
+                        CloseDelimiterKind::RightBrace
                     }
+                };
+                if let Some(close_span) = command.close_span() {
+                    self.push_span(command.span, kind, close_span);
                 }
                 self.visit_stmt_seq(&command.condition);
                 self.visit_stmt_seq(&command.then_branch);
@@ -304,10 +305,14 @@ impl<'source> CloseDelimiterCollector<'source> {
             }
             CompoundCommand::Foreach(command) => {
                 match command.syntax {
-                    ForeachSyntax::InDoDone { done_span, .. } => {
+                    ForeachSyntax::InDoDone { done_span, .. }
+                    | ForeachSyntax::ParenDoDone { done_span, .. } => {
                         self.push_span(command.span, CloseDelimiterKind::Done, done_span);
                     }
                     ForeachSyntax::ParenBrace {
+                        right_brace_span, ..
+                    }
+                    | ForeachSyntax::InBrace {
                         right_brace_span, ..
                     } => {
                         self.push_span(
@@ -315,6 +320,10 @@ impl<'source> CloseDelimiterCollector<'source> {
                             CloseDelimiterKind::RightBrace,
                             right_brace_span,
                         );
+                    }
+                    ForeachSyntax::ParenEnd { end_span, .. }
+                    | ForeachSyntax::InEnd { end_span, .. } => {
+                        self.push_span(command.span, CloseDelimiterKind::End, end_span);
                     }
                 }
                 for word in &command.words {
@@ -362,13 +371,16 @@ impl<'source> CloseDelimiterCollector<'source> {
                 }
             }
             CompoundCommand::Select(command) => {
-                self.push_span(command.span, CloseDelimiterKind::Done, command.done_span);
+                if let Some(done_span) = command.done_span {
+                    self.push_span(command.span, CloseDelimiterKind::Done, done_span);
+                }
                 for word in &command.words {
                     self.visit_word(word);
                 }
                 self.visit_stmt_seq(&command.body);
             }
-            CompoundCommand::Subshell(sequence) | CompoundCommand::BraceGroup(sequence) => {
+            CompoundCommand::Subshell(SubshellCommand { body: sequence, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body: sequence, .. }) => {
                 self.visit_stmt_seq(sequence);
             }
             CompoundCommand::Always(command) => {
@@ -452,6 +464,12 @@ impl<'source> CloseDelimiterCollector<'source> {
             ConditionalExpr::Word(word) | ConditionalExpr::Regex(word) => self.visit_word(word),
             ConditionalExpr::Pattern(pattern) => self.visit_pattern(pattern),
             ConditionalExpr::VarRef(reference) => self.visit_var_ref(reference),
+            ConditionalExpr::Module(expression) => {
+                self.visit_word(&expression.name);
+                for operand in &expression.operands {
+                    self.visit_word(operand);
+                }
+            }
         }
     }
 

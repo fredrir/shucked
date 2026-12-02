@@ -109,9 +109,11 @@ impl<'a> Parser<'a> {
                     ConditionalUnaryOp::VariableSet | ConditionalUnaryOp::ReferenceVariable
                 ) {
                     let word = self.collect_conditional_context_word(stop_at_right_paren)?;
+                    self.check_conditional_operand_parens(&word, true)?;
                     self.conditional_var_ref_expr(word)
                 } else {
                     let word = self.parse_conditional_operand_word(stop_at_right_paren)?;
+                    self.check_conditional_operand_parens(&word, true)?;
                     ConditionalExpr::Word(word)
                 }
             };
@@ -123,23 +125,11 @@ impl<'a> Parser<'a> {
             }));
         }
 
+        if self.current_starts_zsh_prefix_module_condition() {
+            return self.parse_zsh_prefix_module_condition(stop_at_right_paren);
+        }
+
         if self.at(TokenKind::DoubleLeftParen) {
-            if self.dialect == ShellDialect::Zsh {
-                let left_paren_span = self.current_span;
-                if let Some(right_paren_span) = self.scan_arithmetic_command_close(left_paren_span)
-                {
-                    let span = left_paren_span.merge(right_paren_span);
-                    let text = span.slice(self.input).to_string();
-                    while self.current_token.is_some()
-                        && self.current_span.start.offset() < right_paren_span.end.offset()
-                    {
-                        self.advance();
-                    }
-                    return Ok(ConditionalExpr::Word(
-                        self.parse_word_with_context(&text, span, span.start, true),
-                    ));
-                }
-            }
             self.split_current_double_left_paren();
         }
 
@@ -162,13 +152,20 @@ impl<'a> Parser<'a> {
                 right_paren_span,
             })
         } else {
-            ConditionalExpr::Word(self.parse_conditional_operand_word(stop_at_right_paren)?)
+            let word = self.parse_conditional_operand_word(stop_at_right_paren)?;
+            self.check_conditional_operand_parens(&word, false)?;
+            ConditionalExpr::Word(word)
         };
 
         self.skip_conditional_newlines();
 
         let Some(op) = self.current_conditional_comparison_op() else {
-            return Ok(left);
+            return match left {
+                ConditionalExpr::Word(left) if self.current_starts_zsh_infix_module_condition() => {
+                    self.parse_zsh_infix_module_condition(left, stop_at_right_paren)
+                }
+                left => Ok(left),
+            };
         };
 
         let op_span = self.current_span;
@@ -186,9 +183,20 @@ impl<'a> Parser<'a> {
             | ConditionalBinaryOp::PatternEq
             | ConditionalBinaryOp::PatternNe => {
                 let word = self.collect_conditional_context_word(stop_at_right_paren)?;
+                self.check_conditional_operand_parens(&word, false)?;
                 ConditionalExpr::Pattern(self.pattern_from_conditional_word(&word))
             }
-            _ => ConditionalExpr::Word(self.parse_conditional_operand_word(stop_at_right_paren)?),
+            _ => {
+                let word = self.parse_conditional_operand_word(stop_at_right_paren)?;
+                self.check_conditional_operand_parens(
+                    &word,
+                    matches!(
+                        op,
+                        ConditionalBinaryOp::LexicalBefore | ConditionalBinaryOp::LexicalAfter
+                    ),
+                )?;
+                ConditionalExpr::Word(word)
+            }
         };
 
         Ok(ConditionalExpr::Binary(ConditionalBinaryExpr {
@@ -211,6 +219,13 @@ impl<'a> Parser<'a> {
             return Ok(word);
         }
 
+        if matches!(
+            self.current_token_kind,
+            Some(TokenKind::ProcessSubIn | TokenKind::ProcessSubOut)
+        ) {
+            return self.expect_word();
+        }
+
         if let Some(word) = self.take_current_word_and_advance() {
             return Ok(word);
         }
@@ -220,6 +235,43 @@ impl<'a> Parser<'a> {
         };
         self.advance_past_word(&word);
         Ok(word)
+    }
+
+    /// bash only lets `(` in a `[[ ]]` operand open a substitution or extglob group; zsh rejects a
+    /// leading `(` where it reads neither a pattern nor a number.
+    fn check_conditional_operand_parens(
+        &self,
+        word: &Word,
+        zsh_rejects_leading_paren: bool,
+    ) -> Result<()> {
+        let text = word.span.slice(self.input);
+        if self.dialect == ShellDialect::Zsh
+            && !self.right_brace_argument_is_literal()
+            && super::simple::ends_with_unmatched_close_brace(text)
+        {
+            let at = word.span.start.advanced_by(&text[..text.len() - 1]);
+            return Err(Error::parse_at(
+                "unexpected '}' in conditional operand",
+                at.line(),
+                at.column(),
+            ));
+        }
+        let bare_paren = if self.dialect == ShellDialect::Zsh {
+            (zsh_rejects_leading_paren && text.starts_with('(')).then_some(0)
+        } else {
+            bare_conditional_paren_offset(text)
+        };
+        match bare_paren {
+            Some(offset) => {
+                let at = word.span.start.advanced_by(&text[..offset]);
+                Err(Error::parse_at(
+                    "unexpected '(' in conditional operand",
+                    at.line(),
+                    at.column(),
+                ))
+            }
+            None => Ok(()),
+        }
     }
 
     pub(super) fn conditional_var_ref_expr(&self, word: Word) -> ConditionalExpr {
@@ -245,7 +297,8 @@ impl<'a> Parser<'a> {
             return None;
         }
 
-        let starts_with_paren = matches!(self.current_token_kind, Some(TokenKind::LeftParen));
+        let starts_with_paren = matches!(self.current_token_kind, Some(TokenKind::LeftParen))
+            || (self.dialect == ShellDialect::Zsh && self.at(TokenKind::DoubleLeftParen));
         let starts_with_zsh_pattern_punct = matches!(
             self.current_token_kind,
             Some(TokenKind::RedirectIn | TokenKind::RedirectOut | TokenKind::RedirectReadWrite)
@@ -261,6 +314,7 @@ impl<'a> Parser<'a> {
         let start = self.current_span.start;
         let (text, end) =
             self.scan_conditional_source_word(start, stop_at_right_paren, starts_with_paren)?;
+        self.lexer.mark_pattern_text_until(end.offset());
         let span = Span::from_positions(start, end);
         Some(self.parse_word_with_context(&text, span, start, true))
     }
@@ -285,6 +339,7 @@ impl<'a> Parser<'a> {
         let mut in_backtick = false;
         let mut escaped = false;
         let mut prev_char = None;
+        let mut bracket_set_start = false;
 
         while cursor.offset() < self.input.len() {
             let rest = &self.input[cursor.offset()..];
@@ -321,20 +376,36 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
+            // A `[` that opens a bracket expression's member list, as in `[[@:]`, is a member.
+            let was_bracket_set_start = std::mem::take(&mut bracket_set_start);
+            let member_bracket = was_bracket_set_start
+                && !self.input[cursor.offset()..].starts_with([':', '=', '.']);
             match ch {
                 '\\' if !in_single => escaped = true,
                 '\'' if !in_double => in_single = !in_single,
                 '"' if !in_single => in_double = !in_double,
                 '`' if !in_single => in_backtick = !in_backtick,
-                '(' if !in_single && !in_double && brace_depth == 0 => paren_depth += 1,
-                ')' if !in_single && !in_double && brace_depth == 0 && paren_depth > 0 => {
+                '(' if !in_single && !in_double && !in_backtick && brace_depth == 0 => {
+                    paren_depth += 1
+                }
+                ')' if !in_single
+                    && !in_double
+                    && !in_backtick
+                    && brace_depth == 0
+                    && paren_depth > 0 =>
+                {
                     paren_depth -= 1
                 }
                 '{' if !in_single && !in_double && (brace_depth > 0 || prev_char == Some('$')) => {
                     brace_depth += 1
                 }
                 '}' if !in_single && !in_double && brace_depth > 0 => brace_depth -= 1,
-                '[' if !in_single && !in_double => bracket_depth += 1,
+                '!' | '^' if was_bracket_set_start => bracket_set_start = true,
+                '[' if !in_single && !in_double && member_bracket => {}
+                '[' if !in_single && !in_double => {
+                    bracket_set_start = bracket_depth == 0 && self.dialect == ShellDialect::Zsh;
+                    bracket_depth += 1;
+                }
                 ']' if !in_single && !in_double && bracket_depth > 0 => bracket_depth -= 1,
                 _ => {}
             }
@@ -448,8 +519,15 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn current_conditional_comparison_op(&self) -> Option<ConditionalBinaryOp> {
-        match self.current_token_kind? {
-            TokenKind::Word => Some(match self.current_word_str()? {
+        Self::conditional_comparison_op(self.current_token_kind?, self.current_word_str())
+    }
+
+    fn conditional_comparison_op(
+        kind: TokenKind,
+        word: Option<&str>,
+    ) -> Option<ConditionalBinaryOp> {
+        match kind {
+            TokenKind::Word => Some(match word? {
                 "=" => ConditionalBinaryOp::PatternEqShort,
                 "==" => ConditionalBinaryOp::PatternEq,
                 "!=" => ConditionalBinaryOp::PatternNe,
@@ -469,6 +547,90 @@ impl<'a> Parser<'a> {
             TokenKind::RedirectOut => Some(ConditionalBinaryOp::LexicalAfter),
             _ => None,
         }
+    }
+
+    fn is_zsh_module_condition_name(text: &str) -> bool {
+        text.len() > 1 && text.starts_with('-')
+    }
+
+    /// `-name operand...` where `-name` is not a builtin unary test, as in `-prefix 1 x`.
+    fn current_starts_zsh_prefix_module_condition(&mut self) -> bool {
+        if self.dialect != ShellDialect::Zsh
+            || !self.at(TokenKind::Word)
+            || !self
+                .current_word_str()
+                .is_some_and(Self::is_zsh_module_condition_name)
+            || self.current_conditional_unary_op().is_some()
+        {
+            return false;
+        }
+
+        self.peek_next().is_some_and(|token| {
+            token.kind.is_word_like()
+                && Self::conditional_comparison_op(token.kind, token.word_text()).is_none()
+        })
+    }
+
+    fn parse_zsh_prefix_module_condition(
+        &mut self,
+        stop_at_right_paren: bool,
+    ) -> Result<ConditionalExpr> {
+        let name = self.parse_conditional_operand_word(stop_at_right_paren)?;
+        let mut operands = Vec::new();
+        loop {
+            self.skip_conditional_newlines();
+            if matches!(
+                self.current_token_kind,
+                None | Some(
+                    TokenKind::DoubleRightBracket
+                        | TokenKind::And
+                        | TokenKind::Or
+                        | TokenKind::RightParen
+                        | TokenKind::DoubleRightParen
+                )
+            ) {
+                break;
+            }
+            operands.push(self.parse_conditional_operand_word(stop_at_right_paren)?);
+        }
+
+        let span = operands
+            .last()
+            .map_or(name.span, |operand| name.span.merge(operand.span));
+        Ok(ConditionalExpr::Module(ConditionalModuleExpr {
+            name,
+            operands,
+            form: ConditionalModuleForm::Prefix,
+            span,
+        }))
+    }
+
+    /// `left -name right` where `-name` is not a builtin binary test, as in `a -pcre-match b`.
+    fn current_starts_zsh_infix_module_condition(&mut self) -> bool {
+        self.dialect == ShellDialect::Zsh
+            && self.at(TokenKind::Word)
+            && self
+                .current_word_str()
+                .is_some_and(Self::is_zsh_module_condition_name)
+            && self.peek_next().is_some_and(|token| {
+                token.kind.is_word_like() || token.kind == TokenKind::LeftParen
+            })
+    }
+
+    fn parse_zsh_infix_module_condition(
+        &mut self,
+        left: Word,
+        stop_at_right_paren: bool,
+    ) -> Result<ConditionalExpr> {
+        let name = self.parse_conditional_operand_word(stop_at_right_paren)?;
+        let right = self.parse_conditional_operand_word(stop_at_right_paren)?;
+        let span = left.span.merge(right.span);
+        Ok(ConditionalExpr::Module(ConditionalModuleExpr {
+            name,
+            operands: vec![left, right],
+            form: ConditionalModuleForm::Infix,
+            span,
+        }))
     }
 
     pub(super) fn collect_conditional_context_word(
@@ -745,14 +907,12 @@ impl<'a> Parser<'a> {
         Ok(self.word_with_parts(parts, Span::from_positions(start, end)))
     }
 
-    pub(super) fn parse_arithmetic_command(&mut self) -> Result<CompoundCommand> {
+    pub(super) fn parse_arithmetic_command_until(
+        &mut self,
+        right_paren_span: Span,
+    ) -> Result<CompoundCommand> {
         self.ensure_arithmetic_command()?;
         let left_paren_span = self.current_span;
-        let Some(right_paren_span) = self.scan_arithmetic_command_close(left_paren_span) else {
-            return Err(Error::parse(
-                "unexpected end of input in arithmetic command".to_string(),
-            ));
-        };
         while self.current_token.is_some()
             && self.current_span.start.offset() < right_paren_span.end.offset()
         {
@@ -773,9 +933,24 @@ impl<'a> Parser<'a> {
         })))
     }
 
-    pub(super) fn scan_arithmetic_command_close(&self, left_paren_span: Span) -> Option<Span> {
+    /// `((` is arithmetic only when its first unbalanced `)` is doubled; otherwise `(` opens a subshell.
+    pub(super) fn parse_double_paren_command(&mut self) -> Result<CompoundCommand> {
+        if self.dialect.features().arithmetic_command
+            && let Some(right_paren_span) =
+                self.scan_double_paren_arithmetic_close(self.current_span)
+        {
+            return self.parse_arithmetic_command_until(right_paren_span);
+        }
+        if !self.split_current_token_head(TokenKind::LeftParen, "(") {
+            self.split_current_double_left_paren();
+        }
+        self.parse_subshell()
+    }
+
+    pub(super) fn scan_double_paren_arithmetic_close(&self, left_paren_span: Span) -> Option<Span> {
+        let single_quotes_quote = self.dialect != ShellDialect::Zsh;
         let mut cursor = left_paren_span.end;
-        let mut depth = 0_i32;
+        let mut depth = 0_usize;
         let mut in_single = false;
         let mut in_double = false;
         let mut in_backtick = false;
@@ -783,47 +958,67 @@ impl<'a> Parser<'a> {
 
         while cursor.offset() < self.input.len() {
             let rest = &self.input[cursor.offset()..];
-
-            if !in_single && !in_double && !in_backtick {
-                if rest.starts_with("((") {
-                    depth += 2;
-                    cursor = cursor.advanced_by("((");
-                    continue;
-                }
-
-                if rest.starts_with("))") {
-                    if depth == 0 {
-                        return Some(Span::from_positions(cursor, cursor.advanced_by("))")));
-                    }
-                    if depth == 1 {
-                        cursor.advance(')');
-                        return Some(Span::from_positions(cursor, cursor.advanced_by("))")));
-                    }
-                    depth -= 2;
-                    cursor = cursor.advanced_by("))");
-                    continue;
-                }
-            }
-
             let ch = rest.chars().next()?;
+            if ch == ')' && !escaped && !in_single && !in_double && !in_backtick {
+                if depth == 0 {
+                    return rest[1..]
+                        .starts_with(')')
+                        .then(|| Span::from_positions(cursor, cursor.advanced_by("))")));
+                }
+                depth -= 1;
+                cursor.advance(ch);
+                continue;
+            }
             cursor.advance(ch);
 
             if escaped {
                 escaped = false;
                 continue;
             }
-
             match ch {
-                '\\' if !in_single => escaped = true,
-                '\'' if !in_double && !in_backtick => in_single = !in_single,
-                '"' if !in_single && !in_backtick => in_double = !in_double,
-                '`' if !in_single && !in_double => in_backtick = !in_backtick,
-                '(' if !in_single && !in_double && !in_backtick => depth += 1,
-                ')' if !in_single && !in_double && !in_backtick && depth > 0 => depth -= 1,
+                '\'' if in_single => in_single = false,
+                _ if in_single => {}
+                '\\' => escaped = true,
+                '\'' if single_quotes_quote && !in_double && !in_backtick => in_single = true,
+                '"' if !in_backtick => in_double = !in_double,
+                '`' if !in_double => in_backtick = !in_backtick,
+                '(' if !in_double && !in_backtick => depth += 1,
                 _ => {}
             }
         }
 
         None
     }
+}
+
+/// Offset of the first unquoted `(` that opens neither a substitution nor an extglob group.
+fn bare_conditional_paren_offset(text: &str) -> Option<usize> {
+    let mut depth = 0_usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+    let mut escaped = false;
+    let mut prev = None;
+    for (offset, ch) in text.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if in_single {
+            in_single = ch != '\'';
+        } else {
+            match ch {
+                '\\' => escaped = true,
+                '\'' if !in_double && !in_backtick => in_single = true,
+                '"' if !in_backtick => in_double = !in_double,
+                '`' if !in_double => in_backtick = !in_backtick,
+                '(' | '{' if prev == Some('$') => depth += 1,
+                '(' if in_double || in_backtick || depth > 0 => {}
+                '(' if matches!(prev, Some('<' | '>' | '@' | '?' | '*' | '+' | '!')) => depth += 1,
+                '(' => return Some(offset),
+                ')' | '}' if depth > 0 && !in_double && !in_backtick => depth -= 1,
+                _ => {}
+            }
+        }
+        prev = Some(ch);
+    }
+    None
 }

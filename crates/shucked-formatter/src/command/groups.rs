@@ -171,18 +171,21 @@ pub(crate) fn stmt_start_after_operator(
     source_map: &crate::comments::SourceMap<'_>,
 ) -> usize {
     match &stmt.command {
-        Command::Compound(CompoundCommand::BraceGroup(commands)) => {
-            group_open_offset_after_operator(
-                stmt,
-                commands.as_slice(),
-                operator_end,
-                source,
-                source_map,
-                '{',
-                '}',
-            )
-        }
-        Command::Compound(CompoundCommand::Subshell(commands)) => group_open_offset_after_operator(
+        Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+            body: commands,
+            ..
+        })) => group_open_offset_after_operator(
+            stmt,
+            commands.as_slice(),
+            operator_end,
+            source,
+            source_map,
+            '{',
+            '}',
+        ),
+        Command::Compound(CompoundCommand::Subshell(SubshellCommand {
+            body: commands, ..
+        })) => group_open_offset_after_operator(
             stmt,
             commands.as_slice(),
             operator_end,
@@ -268,7 +271,13 @@ fn find_group_open_offset_before_stmt(
         if let Some(open_offset) =
             find_group_open_offset_on_line(source, line_start, search_line_end, open)
         {
-            return Some(open_offset);
+            // A line that starts inside quotes can hide the real opener and expose an earlier one.
+            return only_blanks_and_comments_between(
+                source_map,
+                open_offset + open.len_utf8(),
+                search_end,
+            )
+            .then_some(open_offset);
         }
 
         if line_start == 0 {
@@ -278,6 +287,35 @@ fn find_group_open_offset_before_stmt(
     }
 
     None
+}
+
+fn only_blanks_and_comments_between(source_map: &SourceMap<'_>, start: usize, end: usize) -> bool {
+    let source = source_map.source();
+    let mut offset = start;
+    while offset < end {
+        let Some(rest) = source.get(offset..end) else {
+            return false;
+        };
+        if rest.starts_with("\\\n") {
+            offset += 2;
+            continue;
+        }
+        match rest.chars().next() {
+            Some(ch) if ch.is_whitespace() => offset += ch.len_utf8(),
+            Some('#')
+                if source_map
+                    .first_comment_between(offset, offset + 1)
+                    .is_some() =>
+            {
+                let Some((_, line_end)) = source_map.line_bounds_for_offset(offset) else {
+                    return false;
+                };
+                offset = line_end.max(offset + 1);
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn find_group_open_offset_on_line(
@@ -313,7 +351,13 @@ fn stmt_group_attachment_start_offset(
     stmt: &Stmt,
     source_map: &crate::comments::SourceMap<'_>,
 ) -> usize {
-    stmt_group_attachment_or_verbatim_span(stmt, source_map)
+    // A pipeline or list starting with a group starts at that group's opener, not inside its body.
+    let mut leftmost = stmt;
+    while let Command::Binary(binary) = &leftmost.command {
+        leftmost = &binary.left;
+    }
+    stmt_group_attachment_or_verbatim_span(leftmost, source_map)
+        .or_else(|| stmt_group_attachment_or_verbatim_span(stmt, source_map))
         .unwrap_or_else(|| stmt_verbatim_span_with_source_map(stmt, source_map))
         .start
         .offset()
@@ -446,7 +490,10 @@ mod tests {
     fn first_brace_group_verbatim_span(source: &str) -> Span {
         let file = parse(source);
         let brace_group = match &file.body[0].command {
-            Command::Compound(CompoundCommand::BraceGroup(commands)) => commands,
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+                body: commands,
+                ..
+            })) => commands,
             _ => panic!("expected brace group"),
         };
 

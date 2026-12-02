@@ -564,6 +564,7 @@ fn tokenize(text: &str, start: Position, doc: &mut FishDocument, depth: usize) -
             },
             alias_eligible: false,
             injected: false,
+            single_field: !dynamic,
         }));
     }
     tokens

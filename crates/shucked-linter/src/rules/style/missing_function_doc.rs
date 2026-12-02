@@ -156,6 +156,19 @@ mod tests {
     }
 
     #[test]
+    fn long_mode_counts_body_lines_from_first_statement_through_closing_brace() {
+        let source = "#!/bin/bash\nexact() {\n  echo one\n  echo two\n}\n";
+        let diagnostics = test_snippet(
+            source,
+            &LinterSettings::for_rule(Rule::MissingFunctionDoc)
+                .with_s083_require_for(S083FunctionDocRequirement::Long)
+                .with_s083_long_function_line_threshold(3),
+        );
+
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
     fn parameterized_mode_checks_positional_parameter_use() {
         let source = "#!/bin/bash\nplain() {\n  echo hi\n}\nwith_arg() {\n  echo \"$1\"\n}\n";
         let diagnostics = test_snippet(

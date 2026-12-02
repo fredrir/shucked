@@ -72,7 +72,7 @@ impl<'a> Parser<'a> {
                 terminal_error.get_or_insert(error);
                 break;
             }
-            if let Err(error) = self.skip_newlines() {
+            if let Err(error) = self.skip_command_separators() {
                 diagnostics.push(self.parse_diagnostic_from_error(error.clone()));
                 terminal_error.get_or_insert(error);
                 break;
@@ -96,11 +96,16 @@ impl<'a> Parser<'a> {
             }
 
             let command_start = self.current_span.start.offset();
-            match self.parse_command_list_required() {
-                Ok(command_stmts) => {
+            let parsed = self
+                .parse_command_list_required()
+                .and_then(|command_stmts| {
                     self.apply_stmt_list_effects(&command_stmts);
+                    let separated = self.require_separator_after(&command_stmts);
                     stmts.extend(command_stmts);
-                }
+                    separated
+                });
+            match parsed {
+                Ok(()) => {}
                 Err(error) => {
                     diagnostics.push(self.parse_diagnostic_from_error(error.clone()));
                     let recovered = self.recover_to_command_boundary(command_start);
@@ -122,6 +127,10 @@ impl<'a> Parser<'a> {
             span: file_span,
         };
         self.attach_comments_to_file(&mut file);
+        Self::merge_deferred_diagnostics(
+            &mut diagnostics,
+            std::mem::take(self.deferred_diagnostics.get_mut()),
+        );
 
         let status = if terminal_error.is_some() {
             ParseStatus::Fatal
@@ -138,5 +147,25 @@ impl<'a> Parser<'a> {
             terminal_error,
             syntax_facts: std::mem::take(&mut self.syntax_facts),
         }
+    }
+
+    /// A word can be decoded more than once, so the same nested error may be reported twice.
+    fn merge_deferred_diagnostics(
+        diagnostics: &mut Vec<ParseDiagnostic>,
+        deferred: Vec<ParseDiagnostic>,
+    ) {
+        if deferred.is_empty() {
+            return;
+        }
+        for diagnostic in deferred {
+            let duplicate = diagnostics.iter().any(|existing| {
+                existing.span.start.offset() == diagnostic.span.start.offset()
+                    && existing.message == diagnostic.message
+            });
+            if !duplicate {
+                diagnostics.push(diagnostic);
+            }
+        }
+        diagnostics.sort_by_key(|diagnostic| diagnostic.span.start.offset());
     }
 }

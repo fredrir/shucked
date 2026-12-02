@@ -38,6 +38,7 @@ pub(super) enum Keyword {
     Done,
     Esac,
     In,
+    End,
 }
 
 impl Keyword {
@@ -63,6 +64,7 @@ impl Keyword {
             Self::Done => "done",
             Self::Esac => "esac",
             Self::In => "in",
+            Self::End => "end",
         }
     }
 }

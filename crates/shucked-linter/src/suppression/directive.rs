@@ -1,4 +1,7 @@
-use shucked_ast::{CaseItem, Command, CompoundCommand, Stmt, StmtSeq, TextRange, TextSize};
+use shucked_ast::{
+    BraceGroupCommand, CaseItem, Command, CompoundCommand, Stmt, StmtSeq, SubshellCommand,
+    TextRange, TextSize,
+};
 use shucked_indexer::{CommentIndex, IndexedComment};
 
 use crate::{Rule, code_to_rule};
@@ -521,14 +524,18 @@ fn directive_can_apply_to_following_command(
                 '{',
             )
         }
-        Command::Compound(CompoundCommand::Subshell(body)) => body.first().is_some_and(|stmt| {
-            next_command_starts_after_comment_line(stmt.span.start.offset(), &context)
-                && context.prefix.trim_end().ends_with('(')
-        }),
-        Command::Compound(CompoundCommand::BraceGroup(body)) => body.first().is_some_and(|stmt| {
-            next_command_starts_after_comment_line(stmt.span.start.offset(), &context)
-                && context.prefix.trim_end().ends_with('{')
-        }),
+        Command::Compound(CompoundCommand::Subshell(SubshellCommand { body, .. })) => {
+            body.first().is_some_and(|stmt| {
+                next_command_starts_after_comment_line(stmt.span.start.offset(), &context)
+                    && context.prefix.trim_end().ends_with('(')
+            })
+        }
+        Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })) => {
+            body.first().is_some_and(|stmt| {
+                next_command_starts_after_comment_line(stmt.span.start.offset(), &context)
+                    && context.prefix.trim_end().ends_with('{')
+            })
+        }
         _ => false,
     })
 }

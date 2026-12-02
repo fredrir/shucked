@@ -676,8 +676,8 @@ fn apply_prescan_emulate(words: &[String], state: &mut ZshOptionState) -> bool {
 #[cfg(test)]
 mod tests {
     use shucked_ast::{
-        Command as AstCommand, CompoundCommand as AstCompoundCommand, FunctionDef, IfSyntax,
-        SimpleCommand as AstSimpleCommand, Stmt,
+        BraceGroupCommand, Command as AstCommand, CompoundCommand as AstCompoundCommand,
+        FunctionDef, IfSyntax, SimpleCommand as AstSimpleCommand, Stmt,
     };
 
     use crate::{
@@ -733,7 +733,7 @@ repeat 2 echo global
 
         let function = expect_function(&output.body[0]);
         let (compound, _) = expect_compound(function.body.as_ref());
-        let AstCompoundCommand::BraceGroup(body) = compound else {
+        let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
             panic!("expected brace-group function body");
         };
         let local_repeat = expect_simple(&body[1]);
@@ -755,6 +755,8 @@ repeat 2 echo global
             "exec -cl unsetopt short_repeat\nrepeat 2 echo hi\n",
             "exec -lc unsetopt short_repeat\nrepeat 2 echo hi\n",
             "exec -la shuck unsetopt short_repeat\nrepeat 2 echo hi\n",
+            "nocorrect noglob unsetopt short_repeat\nrepeat 2 echo hi\n",
+            "nocorrect LC_ALL=C unsetopt short_repeat\nrepeat 2 echo hi\n",
         ] {
             let output = Parser::with_dialect(source, ShellDialect::Zsh)
                 .parse()
@@ -891,13 +893,20 @@ repeat 2 echo global
     }
 
     #[test]
-    fn midfile_setopt_noshortloops_keeps_brace_if_enabled() {
-        let source = "setopt noshortloops\nif [[ $profile == ./* || $profile == /* ]] {\n  local localpkg=1\n} elif { ! .zinit-download-file-stdout $URL 0 1 2>/dev/null > $tmpfile } {\n  command rm -f $tmpfile\n}\n";
-        let output = Parser::with_dialect(source, ShellDialect::Zsh)
+    fn midfile_setopt_noshortloops_disables_brace_if() {
+        let body = "if [[ $profile == ./* || $profile == /* ]] {\n  local localpkg=1\n} elif { ! .zinit-download-file-stdout $URL 0 1 2>/dev/null > $tmpfile } {\n  command rm -f $tmpfile\n}\n";
+        let source = format!("setopt noshortloops\n{body}");
+        assert!(
+            Parser::with_dialect(&source, ShellDialect::Zsh)
+                .parse()
+                .is_err(),
+            "zsh only reads the brace form of if with SHORT_LOOPS"
+        );
+
+        let output = Parser::with_dialect(body, ShellDialect::Zsh)
             .parse()
             .unwrap();
-
-        let (compound, _) = expect_compound(&output.file.body[1]);
+        let (compound, _) = expect_compound(&output.file.body[0]);
         let AstCompoundCommand::If(command) = compound else {
             panic!("expected if command");
         };
@@ -906,21 +915,32 @@ repeat 2 echo global
     }
 
     #[test]
-    fn midfile_setopt_ignore_braces_treats_braces_as_words() {
-        let source = "setopt ignore_braces\n{ echo hi }\n";
+    fn midfile_setopt_ignore_braces_treats_argument_braces_as_words() {
+        let source = "setopt ignore_braces\n{ echo hi } {a}; }\n";
         let output = Parser::with_dialect(source, ShellDialect::Zsh)
             .parse()
             .unwrap();
 
-        let command = expect_simple(&output.file.body[1]);
-        assert_eq!(command.name.render(source), "{");
+        let (compound, _) = expect_compound(&output.file.body[1]);
+        let AstCompoundCommand::BraceGroup(body) = compound else {
+            panic!("expected brace group");
+        };
+        let command = expect_simple(&body.body[0]);
+        assert_eq!(command.name.render(source), "echo");
         assert_eq!(
             command
                 .args
                 .iter()
                 .map(|word| word.render(source))
                 .collect::<Vec<_>>(),
-            vec!["echo", "hi", "}"]
+            vec!["hi", "}", "{a}"]
+        );
+
+        let source = "setopt ignore_braces\n{ echo hi }\n";
+        assert!(
+            Parser::with_dialect(source, ShellDialect::Zsh)
+                .parse()
+                .is_err()
         );
     }
 

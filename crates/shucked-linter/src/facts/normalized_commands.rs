@@ -314,6 +314,69 @@ mod tests {
     }
 
     #[test]
+    fn normalize_command_peels_the_zsh_dash_modifier_only_in_zsh() {
+        let source = "- nocorrect ls\n";
+        let command = parse_first_zsh_command(source);
+
+        let zsh =
+            shucked_ast::normalize_command_in(&command, source, shucked_ast::CommandDialect::Zsh);
+        assert_eq!(zsh.effective_name.as_deref(), Some("nocorrect"));
+        assert_eq!(zsh.wrappers, vec![WrapperKind::Dash]);
+
+        let bash_source = "- echo hi\n";
+        let bash_command = parse_first_command(bash_source);
+        let bash = normalize_command(&bash_command, bash_source);
+        assert_eq!(bash.effective_name.as_deref(), Some("-"));
+        assert!(bash.wrappers.is_empty());
+    }
+
+    #[test]
+    fn normalize_command_peels_stacked_zsh_precommand_modifiers() {
+        let cases = [
+            (
+                "nocorrect noglob ls *\n",
+                vec![WrapperKind::Nocorrect, WrapperKind::Noglob],
+                ("ls", Some("*")),
+            ),
+            (
+                "noglob nocorrect ls\n",
+                vec![WrapperKind::Noglob, WrapperKind::Nocorrect],
+                ("ls", None),
+            ),
+            (
+                "nocorrect x=1 print -r -- $x\n",
+                vec![WrapperKind::Nocorrect],
+                ("print", Some("-r")),
+            ),
+            (
+                "nocorrect builtin cd /tmp\n",
+                vec![WrapperKind::Nocorrect, WrapperKind::Builtin],
+                ("cd", Some("/tmp")),
+            ),
+        ];
+
+        for (source, wrappers, (body_name, first_arg)) in cases {
+            let command = parse_first_zsh_command(source);
+            let normalized = normalize_command(&command, source);
+
+            assert_eq!(
+                normalized.effective_name.as_deref(),
+                Some(body_name),
+                "{source}"
+            );
+            assert_eq!(normalized.wrappers, wrappers, "{source}");
+            assert_eq!(
+                normalized
+                    .body_args()
+                    .first()
+                    .map(|word| word.span.slice(source)),
+                first_arg,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn normalize_command_treats_zsh_integer_as_typeset_declaration() {
         let source = "integer -r foo=$(date) bar\n";
         let command = parse_first_zsh_command(source);

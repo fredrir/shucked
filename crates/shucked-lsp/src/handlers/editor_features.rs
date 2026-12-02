@@ -323,15 +323,8 @@ where
                 _ => (None, None),
             };
 
-            let detail = custom_detail.or_else(|| {
-                Some(if sourced.is_some_and(|s| s.possible) {
-                    "Function".to_owned()
-                } else if sourced.is_some() {
-                    "Function".to_owned()
-                } else {
-                    completion_kind_label(completion.kind).to_owned()
-                })
-            });
+            let detail =
+                custom_detail.or_else(|| Some(completion_kind_label(completion.kind).to_owned()));
 
             let documentation = custom_doc.map(|doc| {
                 types::Documentation::MarkupContent(types::MarkupContent {

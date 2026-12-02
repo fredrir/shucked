@@ -1,4 +1,7 @@
+use rustc_hash::FxHashMap as HashMap;
+
 use super::*;
+use crate::context::FragmentFormatter;
 
 impl<'source, 'facts, S> ShellRenderer<'source, 'facts, S>
 where
@@ -422,13 +425,16 @@ pub(super) fn trailing_comment_alignment_column(
 ) -> Option<usize> {
     let (line_start, line_end) =
         source_map.line_bounds_for_offset(comment.span().start.offset())?;
-    let mut widths = vec![trimmed_line_width(
-        source.get(line_start..comment.span().start.offset())?,
-    )?];
+    let current_width = trimmed_line_width(source.get(line_start..comment.span().start.offset())?)?;
+    let mut widths = vec![
+        source_map
+            .formatted_code_width(comment.span().start.offset())
+            .unwrap_or(current_width),
+    ];
 
     let mut previous_start = line_start;
     while let Some((start, end)) = source_map.previous_line_bounds(previous_start) {
-        let Some(width) = inline_comment_code_width(source, start, end, None) else {
+        let Some(width) = aligned_inline_comment_code_width(source, source_map, start, end) else {
             if source
                 .get(start..end)
                 .is_some_and(line_is_skippable_alignment_opener)
@@ -444,7 +450,7 @@ pub(super) fn trailing_comment_alignment_column(
 
     let mut next_line = source_map.next_line_bounds(line_end);
     while let Some((start, end)) = next_line {
-        let Some(width) = inline_comment_code_width(source, start, end, None) else {
+        let Some(width) = aligned_inline_comment_code_width(source, source_map, start, end) else {
             if let Some((width, suffix_end)) = multiline_header_suffix_comment_width(
                 source,
                 source_map,
@@ -544,6 +550,50 @@ fn leading_tabs_only_indent_width(line: &str) -> usize {
         }
     }
     tabs
+}
+
+/// Widths come from formatting each commented line's code, so the column is the one a second pass would pick.
+pub(crate) fn formatted_inline_comment_code_widths(
+    source_map: &SourceMap<'_>,
+    comments: &[SourceComment<'_>],
+    options: &ResolvedShellFormatOptions,
+) -> HashMap<usize, usize> {
+    let source = source_map.source();
+    comments
+        .iter()
+        .filter(|comment| comment.inline())
+        .filter_map(|comment| {
+            let offset = comment.span().start.offset();
+            let (line_start, _) = source_map.line_bounds_for_offset(offset)?;
+            let code = source
+                .get(line_start..offset)?
+                .trim_matches([' ', '\t', '\r']);
+            if code.is_empty() || line_is_skippable_alignment_opener(code) {
+                return None;
+            }
+            let formatted = FragmentFormatter::parse(code, options)?
+                .format_body(None)
+                .ok()?;
+            let formatted = formatted.trim_end_matches(['\n', '\r']);
+            (!formatted.is_empty() && !formatted.contains('\n'))
+                .then(|| (offset, formatted.chars().count()))
+        })
+        .collect()
+}
+
+fn aligned_inline_comment_code_width(
+    source: &str,
+    source_map: &SourceMap<'_>,
+    line_start: usize,
+    line_end: usize,
+) -> Option<usize> {
+    let comment_offset = find_inline_comment_start(source.get(line_start..line_end)?, line_start)?;
+    let width = inline_comment_code_width(source, line_start, line_end, Some(comment_offset))?;
+    Some(
+        source_map
+            .formatted_code_width(comment_offset)
+            .unwrap_or(width),
+    )
 }
 
 pub(super) fn inline_comment_code_width(
@@ -788,9 +838,7 @@ fn normalized_comment_alignment_width(text: &str) -> usize {
     let semicolon_normalized = trim_trailing_semicolon_for_alignment(&collapsed);
     let redirect_normalized = trim_redirect_padding_for_alignment(&semicolon_normalized);
     let array_normalized = trim_compound_assignment_padding_for_alignment(&redirect_normalized);
-    let parameter_normalized =
-        normalize_empty_parameter_replacements_for_alignment(&array_normalized);
-    let normalized = trim_arithmetic_expansion_padding_for_alignment(&parameter_normalized);
+    let normalized = trim_arithmetic_expansion_padding_for_alignment(&array_normalized);
     normalized.chars().count()
         + case_pattern_pipe_alignment_width(&normalized)
         + moved_function_brace_alignment_width(&normalized)
@@ -1042,10 +1090,6 @@ fn trim_arithmetic_expansion_padding_for_alignment(text: &str) -> String {
         index += ch.len_utf8();
     }
     rendered
-}
-
-fn normalize_empty_parameter_replacements_for_alignment(text: &str) -> String {
-    normalize_raw_empty_parameter_replacement_delimiters(text).unwrap_or_else(|| text.to_string())
 }
 
 fn comment_precedes_close_keyword_at_same_indent(

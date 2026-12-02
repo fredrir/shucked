@@ -45,15 +45,15 @@ fn test_parse_redirect_both_append() {
     let cmd = expect_simple(stmt);
 
     assert_eq!(cmd.name.render(input), "echo");
-    assert_eq!(stmt.redirects.len(), 2);
-    assert_eq!(stmt.redirects[0].kind, RedirectKind::Append);
+    assert_eq!(stmt.redirects.len(), 1);
+    assert_eq!(stmt.redirects[0].kind, RedirectKind::AppendBoth);
+    assert_eq!(stmt.redirects[0].fd, None);
+    assert_eq!(stmt.redirects[0].operator_span.slice(input), "&>>");
+    assert_eq!(stmt.redirects[0].span.slice(input), "&>> /tmp/out");
     assert_eq!(
         redirect_word_target(&stmt.redirects[0]).render(input),
         "/tmp/out"
     );
-    assert_eq!(stmt.redirects[1].fd, Some(2));
-    assert_eq!(stmt.redirects[1].kind, RedirectKind::DupOutput);
-    assert_eq!(redirect_word_target(&stmt.redirects[1]).render(input), "1");
 }
 
 #[test]
@@ -132,6 +132,271 @@ fn test_parse_zsh_output_append_redirect_from_upstream() {
         redirect_word_target(&stmt.redirects[0]).render(input),
         "output.txt"
     );
+}
+
+fn parse_zsh_echo_redirect(operator: &str) -> (String, Stmt) {
+    let input = format!("echo x {operator} f\n");
+    let mut script = Parser::with_dialect(&input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let stmt = script.body.stmts.remove(0);
+    let command = expect_simple(&stmt);
+
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|arg| arg.render(&input))
+            .collect::<Vec<_>>(),
+        ["x"],
+        "{operator}"
+    );
+    assert_eq!(
+        stmt.redirects[0].span.slice(&input),
+        format!("{operator} f"),
+        "{operator}"
+    );
+    assert_eq!(
+        stmt.redirects[0].operator_span.slice(&input),
+        operator.trim_start_matches(|ch: char| ch.is_ascii_digit()),
+        "{operator}"
+    );
+    assert_eq!(
+        redirect_word_target(&stmt.redirects[0]).render(&input),
+        "f",
+        "{operator}"
+    );
+    (input, stmt)
+}
+
+#[test]
+fn test_parse_zsh_clobber_redirect_operator_family() {
+    for (operator, fd, kind) in [
+        (">|", None, RedirectKind::Clobber),
+        (">!", None, RedirectKind::Clobber),
+        (">>|", None, RedirectKind::Append),
+        (">>!", None, RedirectKind::Append),
+        ("&>|", None, RedirectKind::OutputBoth),
+        ("&>!", None, RedirectKind::OutputBoth),
+        (">&|", None, RedirectKind::OutputBoth),
+        (">&!", None, RedirectKind::OutputBoth),
+        ("2>!", Some(2), RedirectKind::Clobber),
+        ("2>>!", Some(2), RedirectKind::Append),
+        ("2>&!", Some(2), RedirectKind::OutputBoth),
+        ("2&>", Some(2), RedirectKind::OutputBoth),
+        ("2&>!", Some(2), RedirectKind::OutputBoth),
+    ] {
+        let (_, stmt) = parse_zsh_echo_redirect(operator);
+
+        assert_eq!(stmt.redirects.len(), 1, "{operator}");
+        assert_eq!(stmt.redirects[0].fd, fd, "{operator}");
+        assert_eq!(stmt.redirects[0].kind, kind, "{operator}");
+    }
+}
+
+#[test]
+fn test_parse_zsh_append_both_spellings_are_one_redirect() {
+    for (operator, fd) in [
+        ("&>>", None),
+        ("&>>|", None),
+        ("&>>!", None),
+        (">>&", None),
+        (">>&|", None),
+        (">>&!", None),
+        ("2&>>", Some(2)),
+        ("2&>>|", Some(2)),
+        ("3>>&!", Some(3)),
+    ] {
+        let (_, stmt) = parse_zsh_echo_redirect(operator);
+
+        assert_eq!(
+            stmt.redirects
+                .iter()
+                .map(|redirect| (redirect.fd, redirect.kind))
+                .collect::<Vec<_>>(),
+            [(fd, RedirectKind::AppendBoth)],
+            "{operator}"
+        );
+    }
+}
+
+#[test]
+fn test_parse_zsh_named_fd_clobber_redirects() {
+    for (operator, kind) in [
+        ("{fd}>!", RedirectKind::Clobber),
+        ("{fd}>>!", RedirectKind::Append),
+        ("{fd}&>|", RedirectKind::OutputBoth),
+        ("{fd}&>>", RedirectKind::AppendBoth),
+        ("{fd}>>&|", RedirectKind::AppendBoth),
+    ] {
+        let input = format!("exec {operator}f\n");
+        let script = Parser::with_dialect(&input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        let stmt = &script.body[0];
+        let command = expect_simple(stmt);
+
+        assert!(command.args.is_empty(), "{operator}");
+        assert_eq!(stmt.redirects.len(), 1, "{operator}");
+        assert_eq!(stmt.redirects[0].kind, kind, "{operator}");
+        assert_eq!(stmt.redirects[0].fd, None, "{operator}");
+        assert_eq!(
+            stmt.redirects[0].fd_var.as_deref(),
+            Some("fd"),
+            "{operator}"
+        );
+        assert_eq!(
+            redirect_word_target(&stmt.redirects[0]).render(&input),
+            "f",
+            "{operator}"
+        );
+    }
+}
+
+#[test]
+fn test_parse_bash_does_not_treat_bang_after_redirect_as_clobber() {
+    let input = "echo x >! f 2&>g\n";
+    let script = Parser::with_dialect(input, ShellDialect::Bash)
+        .parse()
+        .unwrap()
+        .file;
+    let stmt = &script.body[0];
+    let command = expect_simple(stmt);
+
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|arg| arg.render(input))
+            .collect::<Vec<_>>(),
+        ["x", "f", "2"]
+    );
+    assert_eq!(stmt.redirects[0].kind, RedirectKind::Output);
+    assert_eq!(redirect_word_target(&stmt.redirects[0]).render(input), "!");
+    assert_eq!(stmt.redirects[1].kind, RedirectKind::OutputBoth);
+    assert_eq!(stmt.redirects[1].fd, None);
+}
+
+#[test]
+fn test_parse_bash_rejects_append_clobber_bar() {
+    for input in ["echo x >>| f\n", "echo x 2>>| f\n"] {
+        assert!(
+            Parser::with_dialect(input, ShellDialect::Bash)
+                .parse()
+                .is_err(),
+            "{input:?}"
+        );
+        assert!(
+            Parser::with_dialect(input, ShellDialect::Zsh)
+                .parse()
+                .is_ok(),
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn test_parse_bash_keeps_brace_word_before_both_redirects() {
+    for (input, kind) in [
+        ("exec {fd}&>f\n", RedirectKind::OutputBoth),
+        ("exec {fd}&>>f\n", RedirectKind::AppendBoth),
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Bash)
+            .parse()
+            .unwrap()
+            .file;
+        let stmt = &script.body[0];
+
+        assert_eq!(
+            expect_simple(stmt).args[0].render(input),
+            "{fd}",
+            "{input:?}"
+        );
+        assert_eq!(stmt.redirects[0].kind, kind, "{input:?}");
+        assert_eq!(stmt.redirects[0].fd_var, None, "{input:?}");
+    }
+}
+
+#[test]
+fn test_parse_fd_number_before_both_redirect_follows_dialect() {
+    let input = "echo ok 2&>>1 2&>1\n";
+
+    let bash = Parser::with_dialect(input, ShellDialect::Bash)
+        .parse()
+        .unwrap()
+        .file;
+    let stmt = &bash.body[0];
+    assert_eq!(
+        expect_simple(stmt)
+            .args
+            .iter()
+            .map(|arg| arg.render(input))
+            .collect::<Vec<_>>(),
+        ["ok", "2", "2"]
+    );
+    assert_eq!(
+        stmt.redirects
+            .iter()
+            .map(|redirect| (redirect.fd, redirect.kind, redirect.span.slice(input)))
+            .collect::<Vec<_>>(),
+        [
+            (None, RedirectKind::AppendBoth, "&>>1"),
+            (None, RedirectKind::OutputBoth, "&>1")
+        ]
+    );
+
+    let zsh = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let stmt = &zsh.body[0];
+    assert_eq!(expect_simple(stmt).args.len(), 1);
+    assert_eq!(
+        stmt.redirects
+            .iter()
+            .map(|redirect| (
+                redirect.fd,
+                redirect.kind,
+                redirect.span.slice(input),
+                redirect.operator_span.slice(input)
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (Some(2), RedirectKind::AppendBoth, "2&>>1", "&>>"),
+            (Some(2), RedirectKind::OutputBoth, "2&>1", "&>")
+        ]
+    );
+}
+
+#[test]
+fn test_redirect_spans_never_overlap() {
+    for (input, dialect) in [
+        (
+            "cmd &>>a 2>&1 >> b 3<&0 <<-E 4>&- >&2\n\tx\n\tE\n",
+            ShellDialect::Bash,
+        ),
+        (
+            "cmd &>>a 2&>>b >>| c >>&! d 3<&0 <<-E 4>&- >&2\n\tx\n\tE\n",
+            ShellDialect::Zsh,
+        ),
+    ] {
+        let output = Parser::with_dialect(input, dialect).parse().unwrap();
+        let redirects = &output.file.body[0].redirects;
+        for pair in redirects.windows(2) {
+            assert!(
+                pair[0].span.end.offset() <= pair[1].span.start.offset(),
+                "{dialect:?}: {:?} overlaps {:?}",
+                pair[0].span.slice(input),
+                pair[1].span.slice(input)
+            );
+        }
+        for redirect in redirects.iter() {
+            assert!(redirect.span.start.offset() <= redirect.operator_span.start.offset());
+            assert!(redirect.operator_span.end.offset() <= redirect.span.end.offset());
+        }
+    }
 }
 
 #[test]

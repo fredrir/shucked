@@ -214,7 +214,7 @@ pub(crate) fn build_function_doc_content_facts<'a>(
             Some(FunctionDocContentFact::new(
                 name,
                 name_span,
-                span_line_count(header.function().body.span),
+                function_body_line_count(&header.function().body),
                 comment_block.map(|block| block.span),
                 comment_block
                     .map(|block| block.sections)
@@ -401,7 +401,7 @@ fn redirect_redirects_stdout(redirect: &Redirect) -> bool {
         | RedirectKind::Append
         | RedirectKind::DupOutput => redirect.fd.unwrap_or(1) == 1,
         RedirectKind::ReadWrite => redirect.fd == Some(1),
-        RedirectKind::OutputBoth => true,
+        RedirectKind::OutputBoth | RedirectKind::AppendBoth => true,
         RedirectKind::Input
         | RedirectKind::HereDoc
         | RedirectKind::HereDocStrip
@@ -561,8 +561,19 @@ fn is_positional_parameter_reference_name(name: &str) -> bool {
         || (!name.is_empty() && name != "0" && name.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn span_line_count(span: Span) -> usize {
-    span.end.line().saturating_sub(span.start.line()) + 1
+/// Lines from the first body statement through the body's closing line.
+fn function_body_line_count(body: &Stmt) -> usize {
+    let grouped_first_line = if let Command::Compound(
+        CompoundCommand::BraceGroup(BraceGroupCommand { body: inner, .. })
+        | CompoundCommand::Subshell(SubshellCommand { body: inner, .. }),
+    ) = &body.command
+    {
+        inner.first().map(|stmt| stmt.span.start.line())
+    } else {
+        None
+    };
+    let first_line = grouped_first_line.unwrap_or(body.span.start.line());
+    body.span.end.line().saturating_sub(first_line) + 1
 }
 
 #[cfg_attr(shuck_profiling, inline(never))]
@@ -1629,10 +1640,10 @@ pub(crate) fn function_parameter_fallback_span(
     if !matches!(first.command(), Command::Simple(_)) {
         return None;
     }
-    let Command::Compound(CompoundCommand::Subshell(commands)) = second.command() else {
+    let Command::Compound(CompoundCommand::Subshell(subshell)) = second.command() else {
         return None;
     };
-    if commands.is_empty() {
+    if subshell.body.is_empty() {
         return None;
     }
     if first.span().start.line() != second.span().start.line() {
@@ -1642,10 +1653,7 @@ pub(crate) fn function_parameter_fallback_span(
     if !matches!(next_function_body_delimiter(tail), Some('{') | Some('(')) {
         return None;
     }
-    let text = first.span().slice(source);
-    let relative = text.find('(')?;
-    let start = first.span().start.advanced_by(&text[..relative]);
-    Some(Span::from_positions(start, start.advanced_by("(")))
+    Some(subshell.left_paren_span())
 }
 
 pub(crate) fn named_coproc_subshell_fallback_span(command: &CommandFact<'_>) -> Option<Span> {
@@ -1653,13 +1661,15 @@ pub(crate) fn named_coproc_subshell_fallback_span(command: &CommandFact<'_>) -> 
         return None;
     };
     coproc.name_span?;
-    let Command::Compound(CompoundCommand::Subshell(commands)) = &coproc.body.command else {
+    let Command::Compound(CompoundCommand::Subshell(SubshellCommand { body: commands, .. })) =
+        &coproc.body.command
+    else {
         return None;
     };
     if commands.is_empty() {
         return None;
     }
-    let body_start = coproc.body.span.start;
+    let body_start = commands.span.start;
     if coproc.span.start.line() != body_start.line() {
         return None;
     }

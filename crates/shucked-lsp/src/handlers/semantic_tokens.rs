@@ -14,12 +14,13 @@ use lsp_types::{
 use shucked_ast::{
     AnonymousFunctionSurface, ArithmeticCommand, ArithmeticExpansionSyntax, ArithmeticExpr,
     ArithmeticExprNode, ArithmeticForCommand, ArithmeticLvalue, ArrayElem, Assignment,
-    AssignmentValue, BourneParameterExpansion, BuiltinCommand, CaseCommand, Command,
-    CommandSubstitutionSyntax, CompoundCommand, ConditionalExpr, DeclClause, DeclOperand, File,
-    ForCommand, ForSyntax, ForeachSyntax, Heredoc, HeredocBodyPart, IfCommand, IfSyntax, Name,
-    ParameterExpansion, ParameterExpansionSyntax, ParameterOp, Pattern, PatternPart, Redirect,
-    RedirectTarget, RepeatSyntax, Span, Stmt, StmtSeq, Subscript, VarRef, Word, WordPart,
-    WordPartNode, ZshExpansionOperation, ZshExpansionTarget, ZshGlobSegment,
+    AssignmentValue, BourneParameterExpansion, BraceGroupCommand, BuiltinCommand, CaseCommand,
+    Command, CommandSubstitutionSyntax, CompoundCommand, ConditionalExpr, DeclClause, DeclOperand,
+    File, ForCommand, ForSyntax, ForeachSyntax, Heredoc, HeredocBodyPart, IfBranchSyntax,
+    IfCommand, IfSyntax, Name, ParameterExpansion, ParameterExpansionSyntax, ParameterOp, Pattern,
+    PatternPart, Redirect, RedirectTarget, RepeatSyntax, Span, Stmt, StmtSeq, Subscript,
+    SubshellCommand, VarRef, Word, WordPart, WordPartNode, ZshExpansionOperation,
+    ZshExpansionTarget, ZshGlobSegment,
 };
 use shucked_indexer::LineIndex;
 
@@ -699,6 +700,17 @@ impl<'a> AstCollector<'a> {
                 position += 1;
                 continue;
             }
+            // Gaps after a statement can contain its heredoc body and closing marker line.
+            if let Some(&(_, body_end)) = self
+                .painted_heredocs
+                .iter()
+                .find(|&&(body_start, body_end)| body_start <= position && position < body_end)
+            {
+                position = self.source[body_end..]
+                    .find('\n')
+                    .map_or(self.source.len(), |offset| body_end + offset);
+                continue;
+            }
             let run_start = position;
             while position < to && is_identifier_byte(bytes[position]) {
                 position += 1;
@@ -1154,13 +1166,17 @@ impl<'a> AstCollector<'a> {
             }
             CompoundCommand::Foreach(foreach) => {
                 let start = foreach.span.start.offset();
-                self.keyword_at_start(start, foreach.variable_span.start.offset(), "foreach");
-                self.push_span(
-                    foreach.variable_span,
-                    TOKEN_TYPE_VARIABLE,
-                    MODIFIER_DECLARATION,
-                    PRIORITY_SYNTAX,
-                );
+                if let Some(first) = foreach.targets.first() {
+                    self.keyword_at_start(start, first.span.start.offset(), "foreach");
+                }
+                for target in &foreach.targets {
+                    self.push_span(
+                        target.span,
+                        TOKEN_TYPE_VARIABLE,
+                        MODIFIER_DECLARATION,
+                        PRIORITY_SYNTAX,
+                    );
+                }
                 match foreach.syntax {
                     ForeachSyntax::ParenBrace {
                         left_paren_span,
@@ -1175,6 +1191,26 @@ impl<'a> AstCollector<'a> {
                             "end",
                         );
                     }
+                    ForeachSyntax::ParenDoDone {
+                        left_paren_span,
+                        right_paren_span,
+                        do_span,
+                        done_span,
+                    } => {
+                        self.operator(left_paren_span);
+                        self.operator(right_paren_span);
+                        self.keyword(do_span);
+                        self.keyword(done_span);
+                    }
+                    ForeachSyntax::ParenEnd {
+                        left_paren_span,
+                        right_paren_span,
+                        end_span,
+                    } => {
+                        self.operator(left_paren_span);
+                        self.operator(right_paren_span);
+                        self.keyword(end_span);
+                    }
                     ForeachSyntax::InDoDone {
                         in_span,
                         do_span,
@@ -1183,6 +1219,11 @@ impl<'a> AstCollector<'a> {
                         self.keyword(in_span);
                         self.keyword(do_span);
                         self.keyword(done_span);
+                    }
+                    ForeachSyntax::InBrace { in_span, .. } => self.keyword(in_span),
+                    ForeachSyntax::InEnd { in_span, end_span } => {
+                        self.keyword(in_span);
+                        self.keyword(end_span);
                     }
                 }
                 for word in &foreach.words {
@@ -1229,9 +1270,12 @@ impl<'a> AstCollector<'a> {
                 }
                 self.keyword_in_gap(header_end, select.body.span.start.offset(), "do");
                 self.visit_stmt_seq(&select.body);
-                self.keyword(select.done_span);
+                if let Some(done_span) = select.done_span {
+                    self.keyword(done_span);
+                }
             }
-            CompoundCommand::Subshell(seq) | CompoundCommand::BraceGroup(seq) => {
+            CompoundCommand::Subshell(SubshellCommand { body: seq, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body: seq, .. }) => {
                 self.visit_stmt_seq(seq);
             }
             CompoundCommand::Arithmetic(arith) => self.visit_arithmetic_command(arith),
@@ -1325,6 +1369,16 @@ impl<'a> AstCollector<'a> {
                 self.keyword(fi_span);
             }
             IfSyntax::Brace { .. } => {}
+            IfSyntax::Mixed { fi_span } => {
+                for branch in &if_cmd.branch_syntax {
+                    if let IfBranchSyntax::Then { then_span } = branch {
+                        self.keyword(*then_span);
+                    }
+                }
+                if let Some(fi_span) = fi_span {
+                    self.keyword(fi_span);
+                }
+            }
         }
         self.visit_stmt_seq(&if_cmd.then_branch);
 
@@ -1541,6 +1595,12 @@ impl<'a> AstCollector<'a> {
             ConditionalExpr::VarRef(var_ref) => {
                 let mut children = Vec::new();
                 self.visit_var_ref(var_ref, &mut children);
+            }
+            ConditionalExpr::Module(module) => {
+                self.operator(module.name.span);
+                for operand in &module.operands {
+                    self.visit_word(operand, WordRole::Value);
+                }
             }
         }
     }

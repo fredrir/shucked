@@ -198,6 +198,45 @@ fn test_parse_escaped_backslash_before_command_substitution_keeps_substitution_l
 }
 
 #[test]
+fn test_zsh_double_quoted_parameter_operand_keeps_single_quotes_literal() {
+    let input = "print \"${x:-a'b}c'}\" \"${y#'a}'}\"\nread -k key\"?${1:-\\`q' to exit}\"\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    assert_eq!(script.body.len(), 2);
+
+    let command = expect_simple(&script.body[0]);
+    let slices = command
+        .args
+        .iter()
+        .map(|word| {
+            let WordPart::DoubleQuoted { parts, .. } = &word.parts[0].kind else {
+                panic!("expected double-quoted word");
+            };
+            parts
+                .iter()
+                .map(|part| part.span.slice(input))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        slices,
+        vec![vec!["${x:-a'b}", "c'}"], vec!["${y#'a}", "'}"]]
+    );
+
+    let bash_script = Parser::new("print \"${x:-a'b}c'}\"\n")
+        .parse()
+        .unwrap()
+        .file;
+    let bash_word = &expect_simple(&bash_script.body[0]).args[0];
+    let WordPart::DoubleQuoted { parts, .. } = &bash_word.parts[0].kind else {
+        panic!("expected double-quoted word");
+    };
+    assert_eq!(parts.len(), 1);
+}
+
+#[test]
 fn test_parse_escaped_literal_before_command_substitution_keeps_following_substitution_live() {
     let input = "echo $VERSION\\_$(echo hi)\n";
     let script = Parser::new(input).parse().unwrap().file;
@@ -222,11 +261,349 @@ fn test_parse_escaped_literal_before_command_substitution_keeps_following_substi
                 kind: WordPart::CommandSubstitution { body, .. },
                 span,
             }
+        // Unquoted literals keep their source text, as in `$VERSION\_` without the substitution.
         ] if name.as_str() == "VERSION"
-            && text.as_str(input, word.parts[1].span) == "_"
+            && text.as_str(input, word.parts[1].span) == "\\_"
             && span.slice(input) == "$(echo hi)"
             && matches!(&body[0].command, AstCommand::Simple(inner) if inner.name.render(input) == "echo")
     ));
+}
+
+#[test]
+fn test_unquoted_escapes_keep_later_part_spans_on_source() {
+    let cases: [(&str, &[&str]); 4] = [
+        (
+            "echo ${x:-\\\"y\\\"}$(c) ${x/\\//_}$(d)\n",
+            &["${x:-\\\"y\\\"}", "$(c)"],
+        ),
+        (
+            "echo \\\"a\\\"${x}$(c)a\\ b\n",
+            &["\\\"a\\\"", "${x}", "$(c)", "a\\ b"],
+        ),
+        ("echo $V\\_x$(c)\\_y\n", &["$V", "\\_x", "$(c)", "\\_y"]),
+        (
+            "echo a$(c)\\\nd${x:-e\\\nf}$(g)\n",
+            &["a", "$(c)", "d", "${x:-e\\\nf}", "$(g)"],
+        ),
+    ];
+
+    for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+        for (input, expected) in cases {
+            let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+            let AstCommand::Simple(command) = &script.body[0].command else {
+                panic!("expected simple command for {input:?}");
+            };
+            let word = &command.args[0];
+            let slices: Vec<&str> = word
+                .parts
+                .iter()
+                .map(|part| part.span.slice(input))
+                .collect();
+            assert_eq!(slices, expected, "{dialect:?} {input:?}");
+
+            for part in &word.parts {
+                if let WordPart::Literal(text) = &part.kind {
+                    assert_eq!(
+                        text.as_str(input, part.span),
+                        part.span.slice(input),
+                        "{dialect:?} {input:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn continuation_part_summaries(parts: &[WordPartNode], source: &str, out: &mut Vec<String>) {
+    for part in parts {
+        let summary = match &part.kind {
+            WordPart::DoubleQuoted { parts, dollar } => {
+                if *dollar {
+                    out.push("dollar-dq".to_owned());
+                }
+                continuation_part_summaries(parts, source, out);
+                continue;
+            }
+            WordPart::SingleQuoted { value, dollar } => {
+                format!(
+                    "sq{}:{}",
+                    if *dollar { "$" } else { "" },
+                    value.slice(source)
+                )
+            }
+            WordPart::Literal(text) => format!("lit:{}", text.as_str(source, part.span)),
+            WordPart::Variable(name) => format!("var:{name}"),
+            WordPart::ArrayAccess(reference) => format!("array:{}", reference.name),
+            WordPart::CommandSubstitution { .. } => "cmd".to_owned(),
+            WordPart::ArithmeticExpansion { expression_ast, .. } => {
+                match expression_ast.as_deref().map(|expr| &expr.kind) {
+                    Some(ArithmeticExpr::Number(text)) => format!("num:{}", text.slice(source)),
+                    Some(ArithmeticExpr::Variable(name)) => format!("arith-var:{name}"),
+                    Some(ArithmeticExpr::Binary { op, .. }) => format!("arith:{op:?}"),
+                    other => format!("arith:{other:?}"),
+                }
+            }
+            WordPart::Parameter(parameter) => {
+                let reference = match &parameter.syntax {
+                    ParameterExpansionSyntax::Bourne(
+                        BourneParameterExpansion::Access { reference }
+                        | BourneParameterExpansion::Length { reference }
+                        | BourneParameterExpansion::Indirect { reference, .. }
+                        | BourneParameterExpansion::Operation { reference, .. }
+                        | BourneParameterExpansion::Slice { reference, .. },
+                    ) => reference,
+                    ParameterExpansionSyntax::Zsh(ZshParameterExpansion {
+                        target: ZshExpansionTarget::Reference(reference),
+                        ..
+                    }) => reference,
+                    other => panic!("unexpected parameter syntax {other:?}"),
+                };
+                assert_eq!(
+                    reference.name_span.slice(source).replace("\\\n", ""),
+                    reference.name.as_str(),
+                    "name span should cover the spelled name"
+                );
+                format!("param:{}", reference.name)
+            }
+            other => format!("{other:?}"),
+        };
+        out.push(summary);
+    }
+}
+
+#[test]
+fn test_line_continuations_inside_expansions_join_like_the_shell() {
+    let shared: &[(&str, &[&str])] = &[
+        ("$\\\n?", &["var:?"]),
+        ("$\\\n\\\nfoo", &["var:foo"]),
+        ("$fo\\\no.z", &["var:foo", "lit:.z"]),
+        ("$\\\n{foo}", &["param:foo"]),
+        ("$\\\n(echo hi)", &["cmd"]),
+        ("$\\\n((1+2))", &["arith:Add"]),
+        ("$(\\\n(1+2))", &["arith:Add"]),
+        ("${\\\nfoo}", &["param:foo"]),
+        ("${fo\\\no}y", &["param:foo", "lit:y"]),
+        ("${foo\\\n:-x}", &["param:foo"]),
+        ("${foo:\\\n-x}", &["param:foo"]),
+        ("${foo:-\\\nx}", &["param:foo"]),
+        ("${foo#\\\n#a}", &["param:foo"]),
+        ("${#\\\nfoo}", &["param:foo"]),
+        ("${#fo\\\no}", &["param:foo"]),
+        ("${a\\\n[2]}", &["param:a"]),
+        ("${foo:\\\n1}", &["param:foo"]),
+        ("$((1\\\n2))", &["num:12"]),
+        ("$((a\\\nb))", &["arith-var:ab"]),
+        ("$((1 <\\\n< 2))", &["arith:ShiftLeft"]),
+        ("\"$\\\n?\"", &["var:?"]),
+        ("\"$fo\\\no\"", &["var:foo"]),
+        ("\"$\\\n(echo hi)\"", &["cmd"]),
+        ("\"${foo:\\\n-x}\"", &["param:foo"]),
+        ("$\\\n'a\\tb'", &["sq$:a\tb"]),
+    ];
+    let bash_only: &[(&str, &[&str])] = &[
+        ("${!\\\nref}", &["param:ref"]),
+        ("${!r\\\nef}", &["param:ref"]),
+        ("$1\\\n0", &["var:1", "lit:0"]),
+        ("$a\\\n[2]", &["var:a", "lit:[2]"]),
+        ("$\\\n\"x\"", &["dollar-dq", "lit:x"]),
+    ];
+    let zsh_only: &[(&str, &[&str])] = &[
+        ("$#fo\\\no", &["param:foo"]),
+        ("$+\\\nfoo", &["param:foo"]),
+        ("$=fo\\\no", &["param:foo"]),
+        ("${(U)\\\nfoo}", &["param:foo"]),
+        ("${fo\\\no:u}", &["param:foo"]),
+        ("${foo:\\\nu}", &["param:foo"]),
+        ("${+fo\\\no}", &["param:foo"]),
+        ("$1\\\n0", &["var:10"]),
+        ("$a\\\n[2]", &["array:a"]),
+        ("$\"x\"", &["lit:$", "lit:x"]),
+        ("$\\\n\"x\"", &["lit:$", "lit:x"]),
+    ];
+
+    for (dialect, cases) in [
+        (ShellDialect::Bash, [shared, bash_only]),
+        (ShellDialect::Zsh, [shared, zsh_only]),
+    ] {
+        for (word, expected) in cases.into_iter().flatten() {
+            let source = format!("echo {word}\n");
+            let output = Parser::with_dialect(&source, dialect).parse().unwrap();
+            assert_eq!(output.status, ParseStatus::Clean, "{dialect:?} {word:?}");
+            let command = expect_simple(&output.file.body[0]);
+            assert_eq!(command.args.len(), 1, "{dialect:?} {word:?}");
+            assert_eq!(command.args[0].span.slice(&source), *word, "{dialect:?}");
+            let mut summaries = Vec::new();
+            continuation_part_summaries(&command.args[0].parts, &source, &mut summaries);
+            assert_eq!(summaries, *expected, "{dialect:?} {word:?}");
+        }
+    }
+}
+
+#[test]
+fn test_unbalanced_parens_and_braces_in_parameter_operands_follow_each_shell() {
+    let clean = ParseStatus::Clean;
+    let fatal = ParseStatus::Fatal;
+    let cases = [
+        ("echo $(( ${x:-1),2} ))", fatal, clean),
+        ("echo $(( ${x:-(} ))", fatal, clean),
+        ("echo $(( ${x:-{} ))", clean, clean),
+        ("echo $(( ${x:-1)} + ${y:-2)} ))", fatal, clean),
+        ("echo $(( ${x:-${y:-)}} ))", fatal, clean),
+        ("echo $(( ${x:-\")\"} ))", clean, clean),
+        ("echo $(echo ${x:-)})", clean, clean),
+        ("echo $(echo ${x:-(})", clean, clean),
+        ("echo $(echo ${x:-a)b})", clean, clean),
+        ("echo $(echo ${x:-${y:-)}})", clean, clean),
+        ("echo $(echo ${x:-{})", clean, fatal),
+        ("(( ${x:-1)} ))", clean, clean),
+        ("(( ${x:-(} ))", clean, clean),
+        ("echo \"$(echo ${x:-)})\"", clean, clean),
+        ("echo ${x:-{}", clean, fatal),
+        ("echo ${(j:{:)a}", clean, fatal),
+        ("echo ${x//{/a}", clean, fatal),
+        ("echo \"${x:-{}\"", clean, clean),
+    ];
+    for (source, bash, zsh) in cases {
+        for (dialect, expected) in [(ShellDialect::Bash, bash), (ShellDialect::Zsh, zsh)] {
+            let output = Parser::with_dialect(source, dialect).parse();
+            assert_eq!(output.status, expected, "{dialect:?} {source:?}");
+        }
+    }
+
+    let source = "echo $(echo ${x:-a)b}) z\n";
+    for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+        let output = Parser::with_dialect(source, dialect).parse().unwrap();
+        let command = expect_simple(&output.file.body[0]);
+        assert_eq!(command.args.len(), 2, "{dialect:?}");
+        let body = first_command_substitution_body(&command.args[0].parts)
+            .expect("expected command substitution");
+        let inner = expect_simple(&body[0]);
+        let (_, operator, operand) = expect_parameter_operation_part(&inner.args[0].parts[0].kind);
+        assert!(matches!(operator, ParameterOp::UseDefault));
+        assert_eq!(operand.unwrap().slice(source), "a)b", "{dialect:?}");
+    }
+
+    let source = "echo $(( ${x:-1)} + ${y:-2)} ))\n";
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    let command = expect_simple(&output.file.body[0]);
+    let WordPart::ArithmeticExpansion {
+        expression,
+        expression_ast,
+        ..
+    } = &command.args[0].parts[0].kind
+    else {
+        panic!("expected arithmetic expansion");
+    };
+    assert_eq!(expression.slice(source), " ${x:-1)} + ${y:-2)} ");
+    assert!(matches!(
+        expression_ast.as_deref().map(|expr| &expr.kind),
+        Some(ArithmeticExpr::Binary {
+            op: ArithmeticBinaryOp::Add,
+            ..
+        })
+    ));
+
+    let source = "echo ${x:-{a}b} \"${x:-{a}b}\"\n";
+    for (dialect, unquoted) in [
+        (ShellDialect::Bash, ["${x:-{a}", "b}"].as_slice()),
+        (ShellDialect::Zsh, ["${x:-{a}b}"].as_slice()),
+    ] {
+        let output = Parser::with_dialect(source, dialect).parse().unwrap();
+        let command = expect_simple(&output.file.body[0]);
+        assert_eq!(
+            top_level_part_slices(&command.args[0], source),
+            unquoted,
+            "{dialect:?}"
+        );
+        let WordPart::DoubleQuoted { parts, .. } = &command.args[1].parts[0].kind else {
+            panic!("expected double-quoted word");
+        };
+        let quoted = parts
+            .iter()
+            .map(|part| part.span.slice(source))
+            .collect::<Vec<_>>();
+        assert_eq!(quoted, ["${x:-{a}", "b}"], "{dialect:?}");
+    }
+}
+
+#[test]
+fn test_bash_parameter_operands_parse_process_substitutions() {
+    let source = "echo ${x:-a>(cat)} ${y:-<(echo hi)}\n";
+    let output = Parser::with_dialect(source, ShellDialect::Bash)
+        .parse()
+        .unwrap();
+    let command = expect_simple(&output.file.body[0]);
+    for (word, expected_input) in command.args.iter().zip([false, true]) {
+        let WordPart::Parameter(parameter) = &word.parts[0].kind else {
+            panic!("expected parameter");
+        };
+        let ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Operation {
+            operand_word_ast: Some(operand),
+            ..
+        }) = &parameter.syntax
+        else {
+            panic!("expected operand word");
+        };
+        assert!(operand.parts.iter().any(|part| matches!(
+            part.kind,
+            WordPart::ProcessSubstitution { is_input, .. } if is_input == expected_input
+        )));
+    }
+
+    for source in ["echo ${x:-a>(b|)}\n", "echo \"${x:-a>(b|)}\"\n"] {
+        let output = Parser::with_dialect(source, ShellDialect::Bash).parse();
+        assert_eq!(output.status, ParseStatus::Recovered, "{source:?}");
+    }
+}
+
+#[test]
+fn test_line_continuations_inside_parameter_operators_keep_the_operator() {
+    let source = "echo ${foo:\\\n-x} ${foo#\\\n#a} ${foo/\\\n/a/b} ${foo:-\\\nx} ${foo:\\\n1}\n";
+    for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+        let output = Parser::with_dialect(source, dialect).parse().unwrap();
+        let command = expect_simple(&output.file.body[0]);
+        let operations = command
+            .args
+            .iter()
+            .map(|word| match &expect_parameter(word).syntax {
+                ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Operation {
+                    operator,
+                    operand_word_ast,
+                    ..
+                }) => format!(
+                    "{} {}",
+                    match operator.as_ref() {
+                        ParameterOp::UseDefault => "use-default",
+                        ParameterOp::RemovePrefixLong { .. } => "remove-prefix-long",
+                        ParameterOp::ReplaceAll { .. } => "replace-all",
+                        other => panic!("unexpected operator {other:?}"),
+                    },
+                    operand_word_ast
+                        .as_ref()
+                        .map(|word| top_level_part_slices(word, source).concat())
+                        .unwrap_or_default()
+                ),
+                ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Slice {
+                    offset,
+                    ..
+                }) => format!("slice {}", offset.slice(source).replace("\\\n", "")),
+                other => panic!("unexpected syntax {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            operations,
+            [
+                "use-default x",
+                "remove-prefix-long ",
+                "replace-all ",
+                "use-default x",
+                "slice 1"
+            ],
+            "{dialect:?}"
+        );
+    }
 }
 
 #[test]
@@ -852,6 +1229,57 @@ fn test_dollar_paren_command_substitution_inside_quoted_prefix_with_pipeline_kee
     assert_eq!(right.name.span.slice(input), "tr");
     assert_eq!(right.args[0].render(input), "A-Z");
     assert_eq!(right.args[1].render(input), "a-z");
+}
+
+#[test]
+fn test_escapes_inside_double_quotes_keep_later_part_spans_on_source() {
+    let cases: [(&str, &[(&str, &str)]); 4] = [
+        (
+            "echo \"\\\"x\\\" $(nv)\"\n",
+            &[("\\\"x\\\" ", "\"x\" "), ("$(nv)", "")],
+        ),
+        (
+            "echo a\"\\\"x\\\" $y\"b\n",
+            &[("\\\"x\\\" ", "\"x\" "), ("$y", "")],
+        ),
+        (
+            "echo \"a\\$b\\`c\\\\d $(e)\"\n",
+            &[("a\\$b\\`c\\\\d ", "a$b`c\\d "), ("$(e)", "")],
+        ),
+        (
+            "echo \"\\\na\\\nb $(c)\"\n",
+            &[("\\\na\\\nb ", "ab "), ("$(c)", "")],
+        ),
+    ];
+
+    for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+        for (input, expected) in cases {
+            let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+            let AstCommand::Simple(command) = &script.body[0].command else {
+                panic!("expected simple command for {input:?}");
+            };
+            let parts = command.args[0]
+                .parts
+                .iter()
+                .find_map(|part| match &part.kind {
+                    WordPart::DoubleQuoted { parts, .. } => Some(parts),
+                    _ => None,
+                })
+                .expect("expected double-quoted part");
+
+            let actual: Vec<(&str, &str)> = parts
+                .iter()
+                .map(|part| {
+                    let value = match &part.kind {
+                        WordPart::Literal(text) => text.as_str(input, part.span),
+                        _ => "",
+                    };
+                    (part.span.slice(input), value)
+                })
+                .collect();
+            assert_eq!(actual, expected, "{dialect:?} {input:?}");
+        }
+    }
 }
 
 #[test]
@@ -1516,79 +1944,72 @@ fn test_parameter_default_operand_does_not_absorb_later_double_quoted_expansion(
 
 #[test]
 fn test_literal_brace_before_quoted_nested_default_does_not_absorb_later_expansion() {
+    // A bare `{` never nests in bash or in double-quoted zsh, so the first top-level `}` closes.
     let input = "echo \"${outer:-{{\"${inner}}\"}}${after}\"\n";
-    let script = Parser::new(input).parse().unwrap().file;
+    for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+        let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+        let command = expect_simple(&script.body[0]);
+        let [
+            WordPartNode {
+                kind: WordPart::DoubleQuoted { parts, .. },
+                ..
+            },
+        ] = command.args[0].parts.as_slice()
+        else {
+            panic!("expected one double-quoted argument");
+        };
+        let [first, brace, second] = parts.as_slice() else {
+            panic!("expected outer expansion, literal brace and later expansion: {parts:#?}");
+        };
 
-    let AstCommand::Simple(command) = &script.body[0].command else {
-        panic!("expected simple command");
-    };
-    let word = &command.args[0];
-
-    let [
-        WordPartNode {
-            kind: WordPart::DoubleQuoted { parts, .. },
+        let WordPart::Parameter(parameter) = &first.kind else {
+            panic!("expected leading parameter expansion, got {:?}", first.kind);
+        };
+        let ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Operation {
+            operand: Some(operand),
+            operand_word_ast: Some(operand_word_ast),
             ..
-        },
-    ] = word.parts.as_slice()
-    else {
-        panic!("expected one double-quoted argument");
-    };
+        }) = &parameter.syntax
+        else {
+            panic!("expected outer parameter operation with parsed operand");
+        };
+        assert_eq!(operand.slice(input), "{{\"${inner}}\"", "{dialect:?}");
+        let [literal_prefix, quoted] = operand_word_ast.parts.as_slice() else {
+            panic!("expected literal and quoted operand structure: {operand_word_ast:#?}");
+        };
+        assert_eq!(literal_prefix.span.slice(input), "{{");
+        let WordPart::DoubleQuoted {
+            parts: quoted_parts,
+            ..
+        } = &quoted.kind
+        else {
+            panic!("expected quoted operand segment, got {:?}", quoted.kind);
+        };
+        let [nested, quoted_brace] = quoted_parts.as_slice() else {
+            panic!("expected nested parameter and literal brace in quoted operand");
+        };
+        let WordPart::Parameter(nested) = &nested.kind else {
+            panic!("expected nested parameter expansion, got {:?}", nested.kind);
+        };
+        let ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Access { reference }) =
+            &nested.syntax
+        else {
+            panic!("expected inner access expansion");
+        };
+        assert_eq!(reference.name.as_str(), "inner");
+        assert_eq!(quoted_brace.span.slice(input), "}");
 
-    let [first, second] = parts.as_slice() else {
-        panic!("expected outer and later parameter expansions: {parts:#?}");
-    };
-
-    let WordPart::Parameter(parameter) = &first.kind else {
-        panic!("expected leading parameter expansion, got {:?}", first.kind);
-    };
-    let ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Operation {
-        operand: Some(operand),
-        operand_word_ast: Some(operand_word_ast),
-        ..
-    }) = &parameter.syntax
-    else {
-        panic!("expected outer parameter operation with parsed operand");
-    };
-    assert_eq!(operand.slice(input), "{{\"${inner}}\"}");
-
-    let [literal_prefix, quoted_suffix, literal_suffix] = operand_word_ast.parts.as_slice() else {
-        panic!("expected literal, quoted, literal operand structure: {operand_word_ast:#?}");
-    };
-    assert_eq!(literal_prefix.span.slice(input), "{{");
-    let WordPart::DoubleQuoted {
-        parts: quoted_parts,
-        ..
-    } = &quoted_suffix.kind
-    else {
-        panic!(
-            "expected quoted middle segment in outer operand, got {:?}",
-            quoted_suffix.kind
-        );
-    };
-    let [nested, quoted_literal_suffix] = quoted_parts.as_slice() else {
-        panic!("expected nested parameter and literal brace in quoted suffix");
-    };
-    let WordPart::Parameter(parameter) = &nested.kind else {
-        panic!("expected nested parameter expansion, got {:?}", nested.kind);
-    };
-    let ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Access { reference }) =
-        &parameter.syntax
-    else {
-        panic!("expected inner access expansion");
-    };
-    assert_eq!(reference.name.as_str(), "inner");
-    assert_eq!(quoted_literal_suffix.span.slice(input), "}");
-    assert_eq!(literal_suffix.span.slice(input), "}");
-
-    let WordPart::Parameter(parameter) = &second.kind else {
-        panic!("expected later parameter expansion, got {:?}", second.kind);
-    };
-    let ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Access { reference }) =
-        &parameter.syntax
-    else {
-        panic!("expected later access expansion");
-    };
-    assert_eq!(reference.name.as_str(), "after");
+        assert_eq!(brace.span.slice(input), "}", "{dialect:?}");
+        let WordPart::Parameter(second) = &second.kind else {
+            panic!("expected later parameter expansion, got {:?}", second.kind);
+        };
+        let ParameterExpansionSyntax::Bourne(BourneParameterExpansion::Access { reference }) =
+            &second.syntax
+        else {
+            panic!("expected later access expansion");
+        };
+        assert_eq!(reference.name.as_str(), "after");
+    }
 }
 
 #[test]
@@ -1630,7 +2051,7 @@ fn test_parameter_expansion_trim_operand_accepts_literal_left_brace_after_multil
         panic!("expected function definition");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -1658,20 +2079,27 @@ fn test_parameter_expansion_trim_operand_accepts_literal_left_brace_after_multil
 }
 
 #[test]
-fn test_parameter_expansion_trim_operand_accepts_balanced_literal_braces() {
+fn test_parameter_expansion_trim_operand_braces_follow_the_dialect() {
+    // zsh nests on an unquoted bare `{`; bash closes at the first `}`.
     let input = "echo ${var#foo{bar}}\n";
-    let script = Parser::new(input).parse().unwrap().file;
+    for (dialect, expected_pattern, expected_tail) in [
+        (ShellDialect::Zsh, "foo{bar}", None),
+        (ShellDialect::Bash, "foo{bar", Some("}")),
+    ] {
+        let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+        let word = &expect_simple(&script.body[0]).args[0];
 
-    let AstCommand::Simple(command) = &script.body[0].command else {
-        panic!("expected simple command");
-    };
-    let word = &command.args[0];
-
-    let (_, operator, _) = expect_parameter_operation_part(&word.parts[0].kind);
-    let ParameterOp::RemovePrefixShort { pattern } = operator else {
-        panic!("expected short-prefix trim operator");
-    };
-    assert_eq!(pattern.render(input), "foo{bar}");
+        let (_, operator, _) = expect_parameter_operation_part(&word.parts[0].kind);
+        let ParameterOp::RemovePrefixShort { pattern } = operator else {
+            panic!("expected short-prefix trim operator");
+        };
+        assert_eq!(pattern.render(input), expected_pattern, "{dialect:?}");
+        assert_eq!(
+            word.parts.get(1).map(|part| part.span.slice(input)),
+            expected_tail,
+            "{dialect:?}"
+        );
+    }
 }
 
 #[test]
@@ -2400,7 +2828,7 @@ LEFT echo one; echo two; }
         panic!("expected final command to be a brace group");
     };
     let (compound, _) = expect_compound(command);
-    let AstCompoundCommand::BraceGroup(commands) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) = compound else {
         panic!("expected final command to be a brace group");
     };
     assert_eq!(commands.len(), 2);
@@ -2421,7 +2849,7 @@ LEFT echo one; echo two )
         panic!("expected final command to be a subshell");
     };
     let (compound, _) = expect_compound(command);
-    let AstCompoundCommand::Subshell(commands) = compound else {
+    let AstCompoundCommand::Subshell(SubshellCommand { body: commands, .. }) = compound else {
         panic!("expected final command to be a subshell");
     };
     assert_eq!(commands.len(), 2);

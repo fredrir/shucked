@@ -18,6 +18,7 @@ impl<'a> Parser<'a> {
             expand_next_word: self.expand_next_word,
             brace_group_depth: self.brace_group_depth,
             brace_body_stack_len: self.brace_body_stack.len(),
+            deferred_diagnostics_len: self.deferred_diagnostics.borrow().len(),
             syntax_facts_zsh_brace_if_spans_len: self.syntax_facts.zsh_brace_if_spans.len(),
             syntax_facts_zsh_always_spans_len: self.syntax_facts.zsh_always_spans.len(),
             syntax_facts_zsh_case_group_parts_len: self.syntax_facts.zsh_case_group_parts.len(),
@@ -45,6 +46,9 @@ impl<'a> Parser<'a> {
         self.brace_group_depth = checkpoint.brace_group_depth;
         self.brace_body_stack
             .truncate(checkpoint.brace_body_stack_len);
+        self.deferred_diagnostics
+            .get_mut()
+            .truncate(checkpoint.deferred_diagnostics_len);
         self.syntax_facts
             .zsh_brace_if_spans
             .truncate(checkpoint.syntax_facts_zsh_brace_if_spans_len);
@@ -79,6 +83,36 @@ impl<'a> Parser<'a> {
         self.current_span = span;
     }
 
+    /// Turn the source prefix `head` of the current token into a `kind` token and re-lex the rest.
+    pub(super) fn split_current_token_head(&mut self, kind: TokenKind, head: &str) -> bool {
+        let start = self.current_span.start.offset();
+        let head_end = start + head.len();
+        if !self.input[start..].starts_with(head)
+            || head_end >= self.current_span.end.offset()
+            || !self.lookahead_comes_from_lexer()
+        {
+            return false;
+        }
+
+        let lexer_offset = self
+            .peeked_token
+            .as_ref()
+            .map_or(self.current_span.end.offset(), |token| {
+                token.span.end.offset()
+            });
+        if !self.lexer.rewind_to_source_offset(head_end, lexer_offset) {
+            return false;
+        }
+
+        self.discard_lookahead_from(head_end);
+        let head_span = Span::from_positions(
+            self.current_span.start,
+            self.current_span.start.advanced_by(head),
+        );
+        self.set_current_kind(kind, head_span);
+        true
+    }
+
     pub(super) fn clear_current_token(&mut self) {
         self.current_token = None;
         self.current_word_cache = None;
@@ -109,14 +143,62 @@ impl<'a> Parser<'a> {
         let source = Arc::<str>::from(value.to_string());
         let mut lexer = Lexer::with_max_subst_depth(source.as_ref(), self.max_depth);
         let mut tokens = Vec::new();
+        let mut heredocs = Vec::new();
+        let mut pending_heredoc_strip_tabs = None;
 
         while let Some(token) = lexer.next_lexed_token_with_comments() {
+            let delimiter = pending_heredoc_strip_tabs
+                .take()
+                .filter(|_| token.kind.is_word_like())
+                .zip(token.word_string());
+            if matches!(token.kind, TokenKind::HereDoc | TokenKind::HereDocStrip) {
+                pending_heredoc_strip_tabs = Some(token.kind == TokenKind::HereDocStrip);
+            }
             tokens.push(token.into_shared(&source));
+
+            // The body starts in the alias text only when the text ends the heredoc line.
+            if let Some((strip_tabs, delimiter)) = delimiter {
+                let mut probe = lexer.clone();
+                let read = probe.read_heredoc_exact(&delimiter.replace('\x00', ""), strip_tabs);
+                if value
+                    .get(..read.content_span.start.offset())
+                    .is_some_and(|text| text.ends_with('\n'))
+                {
+                    lexer = probe;
+                    heredocs.push(Some(Self::alias_heredoc(value, read)));
+                } else {
+                    heredocs.push(None);
+                }
+            }
         }
 
         AliasDefinition {
             tokens: tokens.into(),
+            heredocs: heredocs.into(),
             expands_next_word: value.chars().last().is_some_and(char::is_whitespace),
+        }
+    }
+
+    fn alias_heredoc(value: &str, read: lexer::HeredocRead) -> AliasHeredoc {
+        let closer_line = value
+            .get(read.content_span.end.offset()..)
+            .unwrap_or_default();
+        if read.terminated && closer_line.contains('\n') {
+            return AliasHeredoc::Closed(read);
+        }
+
+        let (complete_lines, last_line) = if read.terminated {
+            (read.content, closer_line.to_owned())
+        } else {
+            let split = read.content.rfind('\n').map_or(0, |newline| newline + 1);
+            (
+                read.content[..split].to_owned(),
+                read.content[split..].to_owned(),
+            )
+        };
+        AliasHeredoc::Open {
+            complete_lines,
+            last_line,
         }
     }
 
@@ -228,6 +310,64 @@ impl<'a> Parser<'a> {
             text.push(Self::next_word_char_unwrap(chars, cursor));
         }
         text
+    }
+
+    /// Like `read_word_while`, but a `\<newline>` between matching chars is dropped as the shell does.
+    pub(super) fn read_word_while_joining_continuations<F>(
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        cursor: &mut Position,
+        mut predicate: F,
+    ) -> String
+    where
+        F: FnMut(char) -> bool,
+    {
+        let mut text = String::with_capacity(16);
+        loop {
+            match chars.peek().copied() {
+                Some(ch) if predicate(ch) => text.push(Self::next_word_char_unwrap(chars, cursor)),
+                Some('\\') if Self::char_after_continuations(chars).is_some_and(&mut predicate) => {
+                    Self::skip_line_continuations(chars, cursor);
+                }
+                _ => return text,
+            }
+        }
+    }
+
+    /// Consumes `\<newline>` pairs, which the shell removes before splitting tokens.
+    pub(super) fn skip_line_continuations(
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        cursor: &mut Position,
+    ) {
+        while chars.peek() == Some(&'\\') {
+            let mut lookahead = chars.clone();
+            lookahead.next();
+            if lookahead.next() != Some('\n') {
+                return;
+            }
+            Self::next_word_char_unwrap(chars, cursor);
+            Self::next_word_char_unwrap(chars, cursor);
+        }
+    }
+
+    pub(super) fn char_after_continuations(
+        chars: &std::iter::Peekable<std::str::Chars<'_>>,
+    ) -> Option<char> {
+        let mut lookahead = chars.clone();
+        let mut cursor = Position::new();
+        Self::skip_line_continuations(&mut lookahead, &mut cursor);
+        lookahead.peek().copied()
+    }
+
+    /// `consume_word_char_if`, looking past `\<newline>` pairs before `expected`.
+    pub(super) fn consume_word_char_after_continuations_if(
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        cursor: &mut Position,
+        expected: char,
+    ) -> bool {
+        if chars.peek() == Some(&'\\') && Self::char_after_continuations(chars) == Some(expected) {
+            Self::skip_line_continuations(chars, cursor);
+        }
+        Self::consume_word_char_if(chars, cursor, expected)
     }
 
     pub(super) fn rebase_redirects(redirects: &mut [Redirect], base: Position) {

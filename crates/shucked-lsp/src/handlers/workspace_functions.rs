@@ -62,10 +62,18 @@ pub(crate) struct WorkspaceFunctionContext {
     pub(crate) cancellation: RequestCancellationToken,
 }
 
+impl WorkspaceFunctionContext {
+    /// True once the request is cancelled or the session state it captured has changed.
+    pub(crate) fn is_abandoned(&self) -> bool {
+        self.cancellation.is_cancelled() || self.cache.invalidated_since(self.epoch)
+    }
+}
+
 /// Session-lifetime cache of the built cross-file symbol index.
 #[derive(Default)]
 pub(crate) struct WorkspaceFunctionIndexCache {
     epoch: AtomicU64,
+    invalidated_at: AtomicU64,
     built: Mutex<Option<(u64, Arc<WorkspaceFunctionIndex>)>>,
     building: Mutex<()>,
     projections: Mutex<BTreeMap<PathBuf, IndexedWorkspaceFile>>,
@@ -77,7 +85,7 @@ impl WorkspaceFunctionIndexCache {
         context: &WorkspaceFunctionContext,
     ) -> Option<std::sync::MutexGuard<'a, ()>> {
         loop {
-            if context.cancellation.is_cancelled() || self.current_epoch() != context.epoch {
+            if context.is_abandoned() {
                 return None;
             }
             match self.building.try_lock() {
@@ -103,7 +111,19 @@ impl WorkspaceFunctionIndexCache {
     /// Invalidates queries while retaining file analysis for the next build.
     pub(crate) fn invalidate(&self) {
         let _slot = self.built.lock();
+        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.invalidated_at.store(epoch, Ordering::SeqCst);
+    }
+
+    /// Drops the cached index after host inputs may have changed. Builds already
+    /// running still answer their requests but are not cached.
+    pub(crate) fn refresh(&self) {
+        let _slot = self.built.lock();
         self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn invalidated_since(&self, epoch: u64) -> bool {
+        self.invalidated_at.load(Ordering::SeqCst) > epoch
     }
 
     fn previous(&self) -> Option<Arc<WorkspaceFunctionIndex>> {
@@ -144,7 +164,7 @@ impl WorkspaceFunctionIndexCache {
 pub(crate) fn workspace_function_index(
     context: &WorkspaceFunctionContext,
 ) -> Option<Arc<WorkspaceFunctionIndex>> {
-    if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch {
+    if context.is_abandoned() {
         return None;
     }
     if let Some(built) = context.cache.get(context.epoch) {
@@ -157,7 +177,7 @@ pub(crate) fn workspace_function_index(
         return Some(built);
     }
     let built = Arc::new(WorkspaceFunctionIndex::build(context)?);
-    if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch {
+    if context.is_abandoned() {
         return None;
     }
     context.cache.store(context.epoch, built.clone());
@@ -169,7 +189,7 @@ pub(crate) fn workspace_function_index(
 pub(crate) fn completion_workspace_function_index(
     context: &WorkspaceFunctionContext,
 ) -> Option<Arc<WorkspaceFunctionIndex>> {
-    if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch {
+    if context.is_abandoned() {
         return None;
     }
     if let Some(built) = context.cache.get(context.epoch) {
@@ -180,7 +200,7 @@ pub(crate) fn completion_workspace_function_index(
         return Some(built);
     }
     let built = Arc::new(WorkspaceFunctionIndex::build_projections(context)?);
-    if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch {
+    if context.is_abandoned() {
         return None;
     }
     context.cache.store(context.epoch, built.clone());
@@ -206,11 +226,11 @@ pub(crate) fn cached_workspace_function_index(
 pub(crate) fn fresh_workspace_function_index(
     context: &WorkspaceFunctionContext,
 ) -> Option<Arc<WorkspaceFunctionIndex>> {
-    if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch {
+    if context.is_abandoned() {
         return None;
     }
     let built = Arc::new(WorkspaceFunctionIndex::build(context)?);
-    if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch {
+    if context.is_abandoned() {
         return None;
     }
     context.cache.store(context.epoch, built.clone());
@@ -501,8 +521,7 @@ impl WorkspaceFunctionIndex {
         let path_provider = WorkspacePathProvider::new(context);
 
         for (path, open) in &open_docs {
-            if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch
-            {
+            if context.is_abandoned() {
                 return None;
             }
             if graph.file_count() >= max_files {
@@ -539,7 +558,7 @@ impl WorkspaceFunctionIndex {
             );
         }
 
-        if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch {
+        if context.is_abandoned() {
             return None;
         }
         let remaining = max_files.saturating_sub(graph.file_count());
@@ -563,8 +582,7 @@ impl WorkspaceFunctionIndex {
             });
         }
         for file in discovery.files {
-            if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch
-            {
+            if context.is_abandoned() {
                 return None;
             }
             let Some(source) = path_provider.source(&file) else {
@@ -614,8 +632,7 @@ impl WorkspaceFunctionIndex {
         let mut loader_budget = MAX_LOADER_FILES;
         let mut skipped = BTreeSet::new();
         for candidate in startup_loader_candidates(&path_provider, &mut path_analyzer) {
-            if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch
-            {
+            if context.is_abandoned() {
                 return None;
             }
             let key = canonical_path(&candidate);
@@ -687,8 +704,7 @@ impl WorkspaceFunctionIndex {
         }
 
         'expand: loop {
-            if context.cancellation.is_cancelled() || context.cache.current_epoch() != context.epoch
-            {
+            if context.is_abandoned() {
                 return None;
             }
             // Missing targets, with whether a workspace file (rather than only
@@ -708,9 +724,7 @@ impl WorkspaceFunctionIndex {
                 break;
             }
             for (target, from_workspace) in missing {
-                if context.cancellation.is_cancelled()
-                    || context.cache.current_epoch() != context.epoch
-                {
+                if context.is_abandoned() {
                     return None;
                 }
                 if graph.file_count() >= max_files {

@@ -1,3 +1,4 @@
+use super::word::text_ends_with_zsh_numeric_range;
 use super::*;
 
 impl<'a> Lexer<'a> {
@@ -7,8 +8,72 @@ impl<'a> Lexer<'a> {
         delimiter: &str,
         strip_tabs: bool,
     ) -> HeredocRead {
+        self.read_heredoc_matching(delimiter, strip_tabs, heredoc_line_matches_delimiter)
+    }
+
+    /// Like `read_heredoc`, but only an exact closer line ends the body, as in the shells.
+    pub(in crate::parser) fn read_heredoc_exact(
+        &mut self,
+        delimiter: &str,
+        strip_tabs: bool,
+    ) -> HeredocRead {
+        self.read_heredoc_matching(delimiter, strip_tabs, heredoc_line_is_delimiter)
+    }
+
+    /// Continue an alias heredoc body whose unfinished last line joins the rest of this line.
+    pub(in crate::parser) fn read_heredoc_after_alias_text(
+        &mut self,
+        mut content: String,
+        mut line: String,
+        delimiter: &str,
+        strip_tabs: bool,
+    ) -> HeredocRead {
+        let content_start = self.current_position();
+        let mut ended_line = false;
+        while let Some(ch) = self.peek_char() {
+            self.advance();
+            if ch == '\n' {
+                ended_line = true;
+                break;
+            }
+            line.push(ch);
+        }
+
+        if heredoc_line_is_delimiter(&line, delimiter, strip_tabs) {
+            return HeredocRead {
+                content,
+                content_span: Span::from_positions(content_start, content_start),
+                terminated: true,
+            };
+        }
+
+        content.push_str(&line);
+        let (content_end, terminated) = if ended_line {
+            content.push('\n');
+            self.read_heredoc_lines(
+                &mut content,
+                delimiter,
+                strip_tabs,
+                heredoc_line_matches_delimiter,
+            )
+        } else {
+            (self.current_position(), false)
+        };
+
+        HeredocRead {
+            content,
+            content_span: Span::from_positions(content_start, content_end),
+            terminated,
+        }
+    }
+
+    fn read_heredoc_matching(
+        &mut self,
+        delimiter: &str,
+        strip_tabs: bool,
+        matches_delimiter: impl Fn(&str, &str, bool) -> bool,
+    ) -> HeredocRead {
         let mut content = String::with_capacity(64);
-        let mut current_line = String::with_capacity(64);
 
         // Save rest of current line (after the delimiter token on the command line).
         // For `cat <<EOF | sort`, this captures ` | sort` so the parser can
@@ -39,6 +104,7 @@ impl<'a> Lexer<'a> {
                 && !in_double_quote
                 && self.comments_enabled()
                 && heredoc_tail_hash_starts_comment(previous_tail_char)
+                && !(self.zsh_syntax_enabled() && text_ends_with_zsh_numeric_range(&rest_of_line))
             {
                 in_comment = true;
                 rest_of_line.push(ch);
@@ -91,8 +157,41 @@ impl<'a> Lexer<'a> {
         // position before we measure the body span.
         self.sync_offset_to_cursor();
         let content_start = self.current_position();
-        let mut current_line_start = content_start;
+        let (content_end, terminated) =
+            self.read_heredoc_lines(&mut content, delimiter, strip_tabs, matches_delimiter);
+
+        // Re-inject the command-line tail so subsequent same-line tokens (pipes,
+        // redirects, command words, additional heredocs) stay visible to the
+        // parser. Always replay a terminating newline so parsing stops before
+        // tokens that originally lived on later source lines, like `}` or `do`.
+        let post_heredoc_offset = self.offset;
+        self.offset = rest_of_line_start.offset();
+        for ch in rest_of_line.chars() {
+            self.reinject_buf.push_back(ch);
+        }
+        self.reinject_buf.push_back('\n');
+        self.reinject_resume_offset = Some(post_heredoc_offset);
+
+        HeredocRead {
+            content,
+            content_span: Span::from_positions(content_start, content_end),
+            terminated,
+        }
+    }
+
+    /// Read body lines until a closer line, returning where the body ends and whether it closed.
+    fn read_heredoc_lines(
+        &mut self,
+        content: &mut String,
+        delimiter: &str,
+        strip_tabs: bool,
+        matches_delimiter: impl Fn(&str, &str, bool) -> bool,
+    ) -> (Position, bool) {
+        self.sync_offset_to_cursor();
+        let mut current_line = String::with_capacity(64);
+        let mut current_line_start = self.current_position();
         let content_end;
+        let mut terminated = false;
 
         // Read lines until we find the delimiter
         loop {
@@ -113,8 +212,9 @@ impl<'a> Lexer<'a> {
                 let line = &rest[..line_len];
                 let has_newline = line_len < rest.len();
 
-                if heredoc_line_matches_delimiter(line, delimiter, strip_tabs) {
+                if matches_delimiter(line, delimiter, strip_tabs) {
                     content_end = current_line_start;
+                    terminated = true;
                     self.consume_source_bytes(line_len);
                     if has_newline {
                         self.consume_ascii_chars(1);
@@ -140,8 +240,9 @@ impl<'a> Lexer<'a> {
                 Some('\n') => {
                     self.advance();
                     // Check if current line matches delimiter
-                    if heredoc_line_matches_delimiter(&current_line, delimiter, strip_tabs) {
+                    if matches_delimiter(&current_line, delimiter, strip_tabs) {
                         content_end = current_line_start;
+                        terminated = true;
                         break;
                     }
                     content.push_str(&current_line);
@@ -155,8 +256,9 @@ impl<'a> Lexer<'a> {
                 }
                 None => {
                     // End of input - check last line
-                    if heredoc_line_matches_delimiter(&current_line, delimiter, strip_tabs) {
+                    if matches_delimiter(&current_line, delimiter, strip_tabs) {
                         content_end = current_line_start;
+                        terminated = true;
                         break;
                     }
                     if !current_line.is_empty() {
@@ -168,22 +270,7 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        // Re-inject the command-line tail so subsequent same-line tokens (pipes,
-        // redirects, command words, additional heredocs) stay visible to the
-        // parser. Always replay a terminating newline so parsing stops before
-        // tokens that originally lived on later source lines, like `}` or `do`.
-        let post_heredoc_offset = self.offset;
-        self.offset = rest_of_line_start.offset();
-        for ch in rest_of_line.chars() {
-            self.reinject_buf.push_back(ch);
-        }
-        self.reinject_buf.push_back('\n');
-        self.reinject_resume_offset = Some(post_heredoc_offset);
-
-        HeredocRead {
-            content,
-            content_span: Span::from_positions(content_start, content_end),
-        }
+        (content_end, terminated)
     }
 
     pub(in crate::parser) fn heredoc_tail_line_join_stays_in_tail(&mut self) -> bool {
@@ -227,6 +314,15 @@ pub(in crate::parser) fn heredoc_line_matches_delimiter(
     };
 
     trailing.chars().all(|ch| matches!(ch, ' ' | '\t'))
+}
+
+fn heredoc_line_is_delimiter(line: &str, delimiter: &str, strip_tabs: bool) -> bool {
+    let line = if strip_tabs {
+        line.trim_start_matches('\t')
+    } else {
+        line
+    };
+    line == delimiter
 }
 
 fn heredoc_tail_hash_starts_comment(previous_tail_char: Option<char>) -> bool {

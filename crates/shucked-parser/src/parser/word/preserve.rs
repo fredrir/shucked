@@ -60,6 +60,24 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `source_text`, staying source-backed when `text` is the source minus its `\<newline>` pairs.
+    pub(in crate::parser) fn source_text_joining_continuations(
+        &self,
+        text: String,
+        start: Position,
+        end: Position,
+        source_backed: bool,
+    ) -> SourceText {
+        if source_backed
+            && let Some(source) = self.input.get(start.offset()..end.offset())
+            && source.contains("\\\n")
+            && super::parameters::without_line_continuations(source) == text.as_str()
+        {
+            return SourceText::source(Span::from_positions(start, end));
+        }
+        self.source_text(text, start, end)
+    }
+
     pub(in crate::parser) fn source_text_from_str(
         &self,
         text: &str,

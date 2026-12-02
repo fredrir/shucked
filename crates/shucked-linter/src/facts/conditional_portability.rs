@@ -271,7 +271,8 @@ fn v_test_in_sh_fact(
             | ConditionalExpr::Parenthesized(_)
             | ConditionalExpr::Word(_)
             | ConditionalExpr::Pattern(_)
-            | ConditionalExpr::Regex(_) => None,
+            | ConditionalExpr::Regex(_)
+            | ConditionalExpr::Module(_) => None,
         });
     let replacement = name
         .filter(|name| is_shell_variable_name(name))

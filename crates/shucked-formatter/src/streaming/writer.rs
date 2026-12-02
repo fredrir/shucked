@@ -210,7 +210,10 @@ where
         for heredoc in pending {
             self.push_output_str(self.line_ending());
             self.line_start = true;
-            if heredoc.strip_tabs {
+            // `<<-` strips only leading tabs, so spaces added there would become body text.
+            let reindent =
+                heredoc.strip_tabs && matches!(self.options.indent_style(), IndentStyle::Tab);
+            if reindent {
                 self.write_indented_heredoc_text(&heredoc.body);
             } else {
                 self.write_verbatim(&heredoc.body);
@@ -222,7 +225,7 @@ where
                 self.push_output_str(self.line_ending());
                 self.line_start = true;
             }
-            if heredoc.strip_tabs {
+            if reindent {
                 self.write_indent();
                 self.write_verbatim(heredoc.delimiter.trim_start_matches('\t'));
             } else {

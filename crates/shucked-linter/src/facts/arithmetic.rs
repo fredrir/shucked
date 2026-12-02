@@ -517,6 +517,11 @@ pub(crate) fn collect_base_prefix_spans_in_conditional_expr(
         ConditionalExpr::VarRef(reference) => {
             collect_base_prefix_spans_in_var_ref(reference, source, spans);
         }
+        ConditionalExpr::Module(expr) => {
+            for operand in &expr.operands {
+                collect_base_prefix_spans_in_word(operand, source, spans);
+            }
+        }
     }
 }
 
@@ -535,7 +540,10 @@ fn collect_base_prefix_spans_in_conditional_arithmetic_operand(
         ConditionalExpr::VarRef(reference) => {
             collect_base_prefix_spans_in_var_ref(reference, source, spans);
         }
-        ConditionalExpr::Binary(_) | ConditionalExpr::Unary(_) | ConditionalExpr::Pattern(_) => {
+        ConditionalExpr::Binary(_)
+        | ConditionalExpr::Unary(_)
+        | ConditionalExpr::Pattern(_)
+        | ConditionalExpr::Module(_) => {
             collect_base_prefix_spans_in_conditional_expr(expression, source, spans);
         }
     }
@@ -1692,6 +1700,11 @@ pub(crate) fn collect_arithmetic_update_operator_spans_in_conditional_expr(
         ConditionalExpr::VarRef(reference) => {
             collect_arithmetic_update_operator_spans_in_var_ref(reference, semantic, source, spans);
         }
+        ConditionalExpr::Module(expr) => {
+            for operand in &expr.operands {
+                collect_arithmetic_update_operator_spans_in_word(operand, semantic, source, spans);
+            }
+        }
     }
 }
 
@@ -2171,37 +2184,11 @@ pub(crate) fn find_operator_span(
 
 pub(crate) fn double_paren_grouping_anchor(span: Span, source: &str) -> Option<Span> {
     let text = span.slice(source);
-    let anchor_start = if let Some(stripped) = text.strip_prefix("((") {
-        let body_start =
-            (text.len() - stripped.len()) + stripped.find(|char: char| !char.is_whitespace())?;
-        let body = &text[body_start..];
-        let has_grouping_operator =
-            body.contains("||") || body.contains("&&") || body.contains('|') || body.contains(';');
-        if !has_grouping_operator {
-            return None;
-        }
-        span.start
-    } else if text.starts_with('(')
-        && span.start.offset() > 0
-        && source.as_bytes().get(span.start.offset() - 1) == Some(&b'(')
-    {
-        let stripped = text.strip_prefix('(')?;
-        let body_start =
-            (text.len() - stripped.len()) + stripped.find(|char: char| !char.is_whitespace())?;
-        let body = &text[body_start..];
-        let has_grouping_operator =
-            body.contains("||") || body.contains("&&") || body.contains('|') || body.contains(';');
-        if !has_grouping_operator {
-            return None;
-        }
-        Position::at(
-            span.start.line(),
-            span.start.column() - 1,
-            span.start.offset() - 1,
-        )
-    } else {
-        return None;
-    };
-
-    Some(Span::at(anchor_start))
+    let stripped = text.strip_prefix("((")?;
+    let body_start =
+        (text.len() - stripped.len()) + stripped.find(|char: char| !char.is_whitespace())?;
+    let body = &text[body_start..];
+    let has_grouping_operator =
+        body.contains("||") || body.contains("&&") || body.contains('|') || body.contains(';');
+    has_grouping_operator.then_some(Span::at(span.start))
 }

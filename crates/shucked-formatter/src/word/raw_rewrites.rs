@@ -133,26 +133,6 @@ pub(super) fn raw_compound_assignment_head_is_simple(head: &str) -> bool {
         && chars.all(|ch| matches!(ch, '_' | 'a'..='z' | 'A'..='Z' | '0'..='9'))
 }
 
-pub(super) fn parameter_bourne_operand_needs_subscript_compaction(
-    parameter: &shucked_ast::ParameterExpansion,
-    source: &str,
-) -> bool {
-    let operand = match parameter.bourne() {
-        Some(
-            BourneParameterExpansion::Indirect {
-                operand: Some(operand),
-                ..
-            }
-            | BourneParameterExpansion::Operation {
-                operand: Some(operand),
-                ..
-            },
-        ) => operand.slice(source),
-        _ => return false,
-    };
-    compact_parameter_operand_subscripts(operand) != operand
-}
-
 pub(super) fn parameter_needs_special_rendering(
     parameter: &shucked_ast::ParameterExpansion,
 ) -> bool {
@@ -813,8 +793,20 @@ pub(super) fn push_preserved_raw_word_source(
 }
 
 pub(super) fn raw_parameter_command_spacing_would_change(raw: &str) -> bool {
-    raw_command_redirect_spacing_would_change(raw)
+    raw_command_substitution_redirect_spacing_would_change(raw)
         || raw_command_substitution_needs_structural_spacing(raw)
+}
+
+/// Only command substitutions hold redirects; `<` and `>` elsewhere in a parameter expansion are pattern text.
+fn raw_command_substitution_redirect_spacing_would_change(raw: &str) -> bool {
+    let mut index = 0usize;
+    while let Some((open_offset, close_offset)) = next_raw_command_substitution(raw, index) {
+        if raw_command_redirect_spacing_would_change(&raw[open_offset + 2..close_offset]) {
+            return true;
+        }
+        index = close_offset + 1;
+    }
+    false
 }
 
 pub(super) fn raw_command_substitution_needs_structural_spacing(raw: &str) -> bool {
@@ -890,6 +882,18 @@ pub(super) fn raw_shell_body_needs_structural_spacing(body: &str) -> bool {
                 horizontal_run = 0;
             }
             ';' if !rest.starts_with(";;") => return true,
+            '<' | '>' if !rest[1..].starts_with('(') => {
+                let operator_len = rest
+                    .bytes()
+                    .take_while(|byte| matches!(byte, b'<' | b'>' | b'&' | b'|'))
+                    .count();
+                if rest[operator_len..].starts_with([' ', '\t']) {
+                    return true;
+                }
+                horizontal_run = 0;
+                index += operator_len;
+                continue;
+            }
             _ => horizontal_run = 0,
         }
 
@@ -933,196 +937,6 @@ pub(super) fn normalize_raw_command_substitution_padding(raw: &str) -> Option<St
 
 pub(super) fn trim_raw_command_substitution_horizontal_padding(body: &str) -> &str {
     trim_unescaped_trailing_whitespace(body.trim_start_matches([' ', '\t']))
-}
-
-pub(crate) fn normalize_raw_empty_parameter_replacement_delimiters(raw: &str) -> Option<String> {
-    if !raw.contains("${") {
-        return None;
-    }
-
-    let bytes = raw.as_bytes();
-    let mut rendered = String::with_capacity(raw.len());
-    let mut cursor = 0usize;
-    let mut index = 0usize;
-    let mut changed = false;
-    let mut in_single_quotes = false;
-    let mut escaped = false;
-
-    while index + 1 < bytes.len() {
-        let ch = raw[index..].chars().next()?;
-        let next_index = index + ch.len_utf8();
-        if in_single_quotes {
-            if ch == '\'' {
-                in_single_quotes = false;
-            }
-            index = next_index;
-            continue;
-        }
-        if escaped {
-            escaped = false;
-            index = next_index;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            index = next_index;
-            continue;
-        }
-        if ch == '\'' {
-            in_single_quotes = true;
-            index = next_index;
-            continue;
-        }
-
-        if bytes[index] == b'$'
-            && bytes[index + 1] == b'{'
-            && let Some(close_offset) = matching_raw_parameter_expansion_close(raw, index + 2)
-        {
-            let body = &raw[index + 2..close_offset];
-            if raw_parameter_replacement_needs_empty_delimiter(body) {
-                rendered.push_str(&raw[cursor..close_offset]);
-                rendered.push('/');
-                cursor = close_offset;
-                changed = true;
-            }
-            index = close_offset + 1;
-            continue;
-        }
-        index = next_index;
-    }
-
-    finish_raw_rewrite(rendered, raw, cursor, changed)
-}
-
-pub(super) fn matching_raw_parameter_expansion_close(
-    raw: &str,
-    body_start: usize,
-) -> Option<usize> {
-    let bytes = raw.as_bytes();
-    let mut depth = 1usize;
-    let mut escaped = false;
-    let mut index = body_start;
-
-    while index < bytes.len() {
-        if escaped {
-            escaped = false;
-            index += 1;
-            continue;
-        }
-
-        match bytes[index] {
-            b'\\' => escaped = true,
-            b'$' if bytes.get(index + 1) == Some(&b'{') => {
-                depth += 1;
-                index += 1;
-            }
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-
-    None
-}
-
-pub(super) fn raw_parameter_replacement_needs_empty_delimiter(body: &str) -> bool {
-    let Some(after_operator) = raw_parameter_replacement_body_after_operator(body) else {
-        return false;
-    };
-    let (_, replacement) = split_raw_parameter_replacement(after_operator);
-    if replacement.is_empty() {
-        return !raw_has_final_replacement_delimiter(after_operator);
-    }
-
-    replacement_ends_with_ambiguous_quote(replacement)
-}
-
-pub(super) fn raw_parameter_replacement_body_after_operator(body: &str) -> Option<&str> {
-    let mut index = body.strip_prefix('!').map_or(0, |_| 1);
-    let bytes = body.as_bytes();
-    if index >= bytes.len() {
-        return None;
-    }
-
-    if bytes[index].is_ascii_alphabetic() || bytes[index] == b'_' {
-        index += 1;
-        while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
-        {
-            index += 1;
-        }
-    } else if bytes[index].is_ascii_digit()
-        || matches!(
-            bytes[index],
-            b'@' | b'*' | b'#' | b'?' | b'-' | b'$' | b'!' | b'0'
-        )
-    {
-        index += 1;
-    } else {
-        return None;
-    }
-
-    if bytes.get(index) == Some(&b'[') {
-        index = raw_parameter_subscript_end(body, index)?;
-    }
-
-    body.get(index..)
-        .and_then(|rest| rest.strip_prefix("//").or_else(|| rest.strip_prefix('/')))
-}
-
-pub(super) fn raw_parameter_subscript_end(body: &str, open: usize) -> Option<usize> {
-    let bytes = body.as_bytes();
-    let mut depth = 1usize;
-    let mut escaped = false;
-    let mut index = open + 1;
-    while index < bytes.len() {
-        if escaped {
-            escaped = false;
-            index += 1;
-            continue;
-        }
-        match bytes[index] {
-            b'\\' => escaped = true,
-            b'[' => depth += 1,
-            b']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(index + 1);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-pub(super) fn raw_has_final_replacement_delimiter(after_operator: &str) -> bool {
-    let Some((last_index, _)) = after_operator.char_indices().next_back() else {
-        return false;
-    };
-    after_operator[last_index..].starts_with('/')
-        && !RawShellScanner::new(after_operator).is_escaped(last_index)
-}
-
-pub(super) fn replacement_ends_with_ambiguous_quote(replacement: &str) -> bool {
-    if replacement.ends_with('\'') {
-        return replacement[..replacement.len() - '\''.len_utf8()].ends_with('\\');
-    }
-    if replacement.ends_with('"') {
-        let quote_index = replacement.len() - '"'.len_utf8();
-        let backslashes = replacement[..quote_index]
-            .chars()
-            .rev()
-            .take_while(|ch| *ch == '\\')
-            .count();
-        return backslashes > 0 && backslashes % 2 == 0;
-    }
-    false
 }
 
 pub(super) fn normalize_raw_arithmetic_command_substitution_padding(raw: &str) -> Option<String> {

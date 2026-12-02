@@ -36,20 +36,26 @@ fn test_unterminated_segmented_quote_error_span_starts_at_quote() {
 
 #[test]
 fn test_brace_expansion_token_ignores_quoted_closers() {
-    let mut lexer = Lexer::new("echo {\"}\",a}\n");
+    let source = "echo {\"}\",a}\n";
+    let mut lexer = Lexer::new(source);
 
     assert_next_token(&mut lexer, TokenKind::Word, Some("echo"));
-    assert_next_token(&mut lexer, TokenKind::Word, Some(r#"{"}",a}"#));
+    let token = lexer.next_lexed_token().unwrap();
+    assert_eq!(token.kind, TokenKind::Word);
+    assert_eq!(token.span.slice(source), r#"{"}",a}"#);
     assert_next_token(&mut lexer, TokenKind::Newline, None);
     assert!(lexer.next_lexed_token().is_none());
 }
 
 #[test]
 fn test_brace_expansion_token_preserves_single_quoted_backslash_member_boundary() {
-    let mut lexer = Lexer::new("echo {'a\\',b} next\n");
+    let source = "echo {'a\\',b} next\n";
+    let mut lexer = Lexer::new(source);
 
     assert_next_token(&mut lexer, TokenKind::Word, Some("echo"));
-    assert_next_token(&mut lexer, TokenKind::Word, Some(r#"{'a\',b}"#));
+    let token = lexer.next_lexed_token().unwrap();
+    assert_eq!(token.kind, TokenKind::Word);
+    assert_eq!(token.span.slice(source), r#"{'a\',b}"#);
     assert_next_token(&mut lexer, TokenKind::Word, Some("next"));
     assert_next_token(&mut lexer, TokenKind::Newline, None);
     assert!(lexer.next_lexed_token().is_none());
@@ -193,7 +199,8 @@ fn test_array_element_with_quoted_prefix_zsh_glob_qualifier_stays_one_word() {
 #[test]
 fn test_array_element_with_quoted_variable_zsh_qualifier_stays_one_word() {
     let source = r#"__GREP_ALIAS_CACHES=( "$__GREP_CACHE_FILE"(Nm-1) )"#;
-    let mut lexer = Lexer::new(source);
+    let profile = ShellProfile::native(crate::parser::ShellDialect::Zsh);
+    let mut lexer = Lexer::with_profile(source, &profile);
 
     assert_next_token(&mut lexer, TokenKind::Word, Some("__GREP_ALIAS_CACHES="));
     assert_next_token(&mut lexer, TokenKind::LeftParen, None);
@@ -252,4 +259,61 @@ fn test_zsh_midfile_setopt_rc_quotes_merges_adjacent_single_quotes() {
     assert_next_token(&mut lexer, TokenKind::Newline, None);
     assert_next_token(&mut lexer, TokenKind::Word, Some("print"));
     assert_next_token(&mut lexer, TokenKind::LiteralWord, Some("a'b"));
+}
+
+#[test]
+fn test_single_quote_inside_double_quoted_parameter_expansion_follows_dialect() {
+    let zsh = ShellProfile::native(crate::parser::ShellDialect::Zsh);
+    for source in [
+        r#""${x:-'}""#,
+        r#""${x#'}""#,
+        r#""${x:-a'b}c'}""#,
+        r#""${x:-\`q' x}""#,
+    ] {
+        let mut lexer = Lexer::with_profile(source, &zsh);
+        let token = lexer.next_lexed_token().unwrap();
+        assert_eq!(token.kind, TokenKind::QuotedWord, "{source}");
+        assert_eq!(token.span.slice(source), source);
+        assert!(lexer.next_lexed_token().is_none(), "{source}");
+
+        let mut lexer = Lexer::new(source);
+        let token = lexer.next_lexed_token().unwrap();
+        if source == r#""${x:-a'b}c'}""# {
+            assert_eq!(token.span.slice(source), source);
+        } else {
+            assert_eq!(token.kind, TokenKind::Error, "{source}");
+            assert_eq!(token.error_kind(), Some(LexerErrorKind::SingleQuote));
+            assert_eq!(token.span.start.offset(), 0);
+        }
+    }
+}
+
+#[test]
+fn test_unterminated_unquoted_parameter_expansion_is_an_error() {
+    let zsh = ShellProfile::native(crate::parser::ShellDialect::Zsh);
+    for (source, expected) in [
+        ("echo ${x", LexerErrorKind::ParameterExpansion),
+        ("echo ${x:-a", LexerErrorKind::ParameterExpansion),
+        ("echo ${x:-'}", LexerErrorKind::SingleQuote),
+        ("echo ${x:-`a}", LexerErrorKind::BacktickSubstitution),
+    ] {
+        for mut lexer in [Lexer::new(source), Lexer::with_profile(source, &zsh)] {
+            assert_next_token(&mut lexer, TokenKind::Word, Some("echo"));
+            let token = lexer.next_lexed_token().unwrap();
+            assert_eq!(token.kind, TokenKind::Error, "{source}");
+            assert_eq!(token.error_kind(), Some(expected), "{source}");
+            assert_eq!(token.span.start.offset(), "echo ".len());
+        }
+    }
+}
+
+#[test]
+fn test_backtick_inside_parameter_expansion_hides_closing_brace() {
+    for source in ["${x:-`echo }`}", r#""${x:-`echo '}'`}""#] {
+        let mut lexer = Lexer::new(source);
+        let token = lexer.next_lexed_token().unwrap();
+        assert_ne!(token.kind, TokenKind::Error, "{source}");
+        assert_eq!(token.span.slice(source), source);
+        assert!(lexer.next_lexed_token().is_none(), "{source}");
+    }
 }

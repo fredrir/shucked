@@ -31,7 +31,7 @@ impl ExpansionContext {
             | RedirectKind::Append
             | RedirectKind::Input
             | RedirectKind::ReadWrite
-            | RedirectKind::OutputBoth => Some(Self::RedirectTarget(kind)),
+            | RedirectKind::OutputBoth | RedirectKind::AppendBoth => Some(Self::RedirectTarget(kind)),
         }
     }
 }
@@ -251,7 +251,7 @@ pub(crate) fn classify_conditional_operand(
         ConditionalExpr::Parenthesized(expression) => {
             classify_conditional_operand(&expression.expr, source)
         }
-        ConditionalExpr::Binary(_) | ConditionalExpr::Unary(_) => {
+        ConditionalExpr::Binary(_) | ConditionalExpr::Unary(_) | ConditionalExpr::Module(_) => {
             TestOperandClass::RuntimeSensitive
         }
     }

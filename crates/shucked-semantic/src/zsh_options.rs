@@ -1465,21 +1465,15 @@ impl<'a> Analyzer<'a> {
     fn record_snapshot(&mut self, scope: ScopeId, offset: usize, state: &InternalState) {
         let entry = ZshOptionEntry::from_internal(state);
         let snapshots = self.snapshots.entry(scope).or_default();
-        if let Some(last) = snapshots.last()
-            && last.offset <= offset
-            && last.entry == entry
-        {
-            return;
-        }
+        let index = snapshots.partition_point(|snapshot| snapshot.offset < offset);
         if let Some(existing) = snapshots
-            .iter_mut()
-            .find(|snapshot| snapshot.offset == offset)
+            .get_mut(index)
+            .filter(|snapshot| snapshot.offset == offset)
         {
             existing.entry = existing.entry.merge(&entry);
             return;
         }
-
-        snapshots.push(ZshOptionSnapshot { offset, entry });
+        snapshots.insert(index, ZshOptionSnapshot { offset, entry });
     }
 }
 

@@ -37,6 +37,7 @@ pub fn redirect_to_command_name(checker: &mut Checker) {
                     | RedirectKind::Input
                     | RedirectKind::ReadWrite
                     | RedirectKind::OutputBoth
+                    | RedirectKind::AppendBoth
             ) {
                 return None;
             }

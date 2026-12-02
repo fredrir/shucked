@@ -1,6 +1,101 @@
 use super::*;
 
 impl<'a> Parser<'a> {
+    /// Whether a `${...}` body starts with `name[...]` followed by another `[`, as in `${a[2][1,3]}`.
+    fn brace_body_has_chained_subscript(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+        let mut lookahead = chars.clone();
+        if matches!(lookahead.peek(), Some('#' | '+')) {
+            lookahead.next();
+        }
+        let mut saw_name = false;
+        while lookahead
+            .peek()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        {
+            lookahead.next();
+            saw_name = true;
+        }
+        if !saw_name
+            && lookahead
+                .next_if(|ch| matches!(ch, '@' | '*' | '#' | '?' | '-' | '$' | '!'))
+                .is_none()
+        {
+            return false;
+        }
+        if lookahead.next() != Some('[') {
+            return false;
+        }
+
+        let mut depth = 1usize;
+        let mut in_single = false;
+        let mut in_double = false;
+        while let Some(ch) = lookahead.next() {
+            match ch {
+                '\\' if !in_single => {
+                    lookahead.next();
+                }
+                '\'' if !in_double => in_single = !in_single,
+                '"' if !in_single => in_double = !in_double,
+                '[' if !in_single && !in_double => depth += 1,
+                ']' if !in_single && !in_double => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return lookahead.peek() == Some(&'[');
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Consumes `{...}` after a `$` through its closing brace, nesting only on `${` as zsh
+    /// does inside `$((...))`, and copies it into `text` when given.
+    pub(in crate::parser) fn consume_braced_parameter_body(
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        cursor: &mut Position,
+        mut text: Option<&mut String>,
+    ) {
+        let mut depth = 0usize;
+        let mut double_quote_depths = SmallVec::<[usize; 2]>::new();
+        let mut in_single = false;
+        let mut previous = None;
+        while let Some(ch) = Self::next_word_char(chars, cursor) {
+            if let Some(text) = text.as_deref_mut() {
+                text.push(ch);
+            }
+            let after_dollar = previous.replace(ch) == Some('$');
+            if in_single {
+                in_single = ch != '\'';
+                continue;
+            }
+            let in_double = double_quote_depths.last() == Some(&depth);
+            match ch {
+                '\\' => {
+                    if let Some(escaped) = Self::next_word_char(chars, cursor) {
+                        if let Some(text) = text.as_deref_mut() {
+                            text.push(escaped);
+                        }
+                        previous = Some(escaped);
+                    }
+                }
+                '\'' if double_quote_depths.is_empty() => in_single = true,
+                '"' if in_double => {
+                    double_quote_depths.pop();
+                }
+                '"' => double_quote_depths.push(depth),
+                '{' if depth == 0 || after_dollar => depth += 1,
+                '}' if !in_double => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(in crate::parser) fn decode_word_parts_into_with_escape_mode(
         &mut self,
         s: &str,
@@ -38,10 +133,16 @@ impl<'a> Parser<'a> {
             return;
         }
 
+        let enclosing_single_quotes_literal = std::mem::replace(
+            &mut self.brace_operand_single_quotes_literal,
+            options.ambient_double_quotes && self.dialect == ShellDialect::Zsh,
+        );
         let mut chars = s.chars().peekable();
         let mut current = String::new();
         let mut current_start = base;
         let mut cursor = base;
+        // A dropped `\<newline>` still belongs to the literal it opens.
+        let mut continuation_opened_literal = false;
 
         while chars.peek().is_some() {
             let part_start = cursor;
@@ -73,11 +174,47 @@ impl<'a> Parser<'a> {
                 && ch == '\\'
                 && matches!(chars.peek().copied(), Some('$' | '`' | '\\'))
             {
-                if current.is_empty() {
+                if current.is_empty() && !continuation_opened_literal {
                     current_start = part_start;
                 }
+                continuation_opened_literal = false;
                 let literal_ch = Self::next_word_char_unwrap(&mut chars, &mut cursor);
                 current.push(literal_ch);
+                continue;
+            }
+
+            if options.preserve_escaped_expansion_literals
+                && options.ambient_double_quotes
+                && ch == '\\'
+                && matches!(chars.peek().copied(), Some('"' | '\n'))
+            {
+                if current.is_empty() && !continuation_opened_literal {
+                    current_start = part_start;
+                }
+                let escaped = Self::next_word_char_unwrap(&mut chars, &mut cursor);
+                continuation_opened_literal = escaped == '\n' && current.is_empty();
+                if escaped == '"' {
+                    current.push(escaped);
+                }
+                continue;
+            }
+
+            // Unquoted `\<newline>` is removed, so the literal resumes after it as the lexer does.
+            if options.preserve_escaped_expansion_literals
+                && !options.ambient_double_quotes
+                && ch == '\\'
+                && chars.peek() == Some(&'\n')
+            {
+                self.flush_literal_part(
+                    parts,
+                    &mut current,
+                    current_start,
+                    part_start,
+                    source_backed,
+                );
+                Self::next_word_char_unwrap(&mut chars, &mut cursor);
+                current_start = cursor;
+                continuation_opened_literal = false;
                 continue;
             }
 
@@ -353,6 +490,7 @@ impl<'a> Parser<'a> {
                 );
 
                 let inner_start = cursor;
+                let deferred_before = self.deferred_diagnostics.borrow().len();
                 let body = if source_backed {
                     let mut inner_end = inner_start;
                     let mut escaped = false;
@@ -394,6 +532,12 @@ impl<'a> Parser<'a> {
                     }
                     self.nested_stmt_seq_from_source(&cmd_str, inner_start)
                 };
+                // Only zsh parses a backtick body before running it.
+                if self.dialect != ShellDialect::Zsh {
+                    self.deferred_diagnostics
+                        .get_mut()
+                        .truncate(deferred_before);
+                }
 
                 Self::push_word_part(
                     parts,
@@ -408,9 +552,15 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
+            // In zsh the `>` of a numeric range such as `<->(...)` does not open `>(...)`.
             if options.parse_process_substitutions
                 && matches!(ch, '<' | '>')
                 && chars.peek() == Some(&'(')
+                && !(ch == '>'
+                    && self.dialect == ShellDialect::Zsh
+                    && crate::parser::lexer::text_ends_with_zsh_numeric_range(&format!(
+                        "{current}>"
+                    )))
             {
                 self.flush_literal_part(
                     parts,
@@ -487,9 +637,10 @@ impl<'a> Parser<'a> {
             }
 
             if ch != '$' {
-                if current.is_empty() {
+                if current.is_empty() && !continuation_opened_literal {
                     current_start = part_start;
                 }
+                continuation_opened_literal = false;
                 current.push(ch);
                 continue;
             }
@@ -501,6 +652,7 @@ impl<'a> Parser<'a> {
                 part_start,
                 source_backed,
             );
+            Self::skip_line_continuations(&mut chars, &mut cursor);
 
             if options.parse_dollar_quotes && chars.peek() == Some(&'\'') {
                 Self::next_word_char_unwrap(&mut chars, &mut cursor);
@@ -543,7 +695,10 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            if options.parse_dollar_quotes && chars.peek() == Some(&'"') {
+            if options.parse_dollar_quotes
+                && self.dialect != ShellDialect::Zsh
+                && chars.peek() == Some(&'"')
+            {
                 Self::next_word_char_unwrap(&mut chars, &mut cursor);
                 let content_start = cursor;
                 let mut content = (!source_backed).then(String::new);
@@ -629,8 +784,17 @@ impl<'a> Parser<'a> {
 
             if chars.peek() == Some(&'(') {
                 Self::next_word_char_unwrap(&mut chars, &mut cursor);
-                if chars.peek() == Some(&'(') {
+                if Self::char_after_continuations(&chars) == Some('(')
+                    && dollar_double_paren_opens_arithmetic({
+                        let mut probe = chars.clone();
+                        Self::skip_line_continuations(&mut probe, &mut Position::new());
+                        probe.skip(1)
+                    })
+                {
+                    Self::skip_line_continuations(&mut chars, &mut cursor);
                     Self::next_word_char_unwrap(&mut chars, &mut cursor);
+                    // zsh reads a `${...}` inside `$((...))` whole, so a `)` in it does not count.
+                    let skips_parameter_bodies = self.dialect == ShellDialect::Zsh;
                     let expr_start = cursor;
                     let expression = if source_backed {
                         let mut depth = 2;
@@ -638,6 +802,14 @@ impl<'a> Parser<'a> {
                         while chars.peek().is_some() {
                             let c = Self::next_word_char_unwrap(&mut chars, &mut cursor);
                             match c {
+                                '$' if skips_parameter_bodies && chars.peek() == Some(&'{') => {
+                                    Self::consume_braced_parameter_body(
+                                        &mut chars,
+                                        &mut cursor,
+                                        None,
+                                    );
+                                    expr_end = cursor;
+                                }
                                 '(' => {
                                     depth += 1;
                                     expr_end = cursor;
@@ -660,7 +832,14 @@ impl<'a> Parser<'a> {
                         let mut expr = String::new();
                         let mut depth = 2;
                         while let Some(c) = Self::next_word_char(&mut chars, &mut cursor) {
-                            if c == '(' {
+                            if c == '$' && skips_parameter_bodies && chars.peek() == Some(&'{') {
+                                expr.push(c);
+                                Self::consume_braced_parameter_body(
+                                    &mut chars,
+                                    &mut cursor,
+                                    Some(&mut expr),
+                                );
+                            } else if c == '(' {
                                 depth += 1;
                                 expr.push(c);
                             } else if c == ')' {
@@ -744,19 +923,28 @@ impl<'a> Parser<'a> {
                             )
                         }
                     } else {
+                        // Quotes, backticks and comments in the body may hold a `)` that does not close it.
+                        let remaining_word_text = chars.clone().collect::<String>();
                         let mut cmd_str = String::new();
-                        let mut depth = 1;
-                        while let Some(c) = Self::next_word_char(&mut chars, &mut cursor) {
-                            if c == '(' {
-                                depth += 1;
-                                cmd_str.push(c);
-                            } else if c == ')' {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
+                        if let Some(consumed) =
+                            lexer::scan_command_substitution_body_len(&remaining_word_text)
+                        {
+                            let consumed_text = &remaining_word_text[..consumed];
+                            for _ in consumed_text.chars() {
+                                Self::next_word_char_unwrap(&mut chars, &mut cursor);
+                            }
+                            cmd_str.push_str(consumed_text.strip_suffix(')').unwrap_or_default());
+                        } else {
+                            let mut depth = 1;
+                            while let Some(c) = Self::next_word_char(&mut chars, &mut cursor) {
+                                if c == '(' {
+                                    depth += 1;
+                                } else if c == ')' {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
                                 }
-                                cmd_str.push(c);
-                            } else {
                                 cmd_str.push(c);
                             }
                         }
@@ -836,12 +1024,14 @@ impl<'a> Parser<'a> {
 
             if chars.peek() == Some(&'{') {
                 Self::next_word_char_unwrap(&mut chars, &mut cursor);
+                Self::skip_line_continuations(&mut chars, &mut cursor);
                 let brace_body_start = cursor;
 
                 if matches!(
                     chars.peek(),
                     Some(&'(') | Some(&':') | Some(&'=') | Some(&'^') | Some(&'~') | Some(&'.')
-                ) {
+                ) || Self::brace_body_has_chained_subscript(&chars)
+                {
                     let raw_body = self.read_brace_operand(&mut chars, &mut cursor, source_backed);
                     let parameter = self.zsh_parameter_word_part(raw_body, part_start, cursor);
                     Self::push_word_part(parts, parameter, part_start, cursor);
@@ -858,6 +1048,7 @@ impl<'a> Parser<'a> {
                 }
 
                 if Self::consume_word_char_if(&mut chars, &mut cursor, '#') {
+                    Self::skip_line_continuations(&mut chars, &mut cursor);
                     if Self::consume_word_char_if(&mut chars, &mut cursor, '}') {
                         let part = self.parameter_word_part_from_legacy(
                             WordPart::Variable("#".into()),
@@ -937,12 +1128,24 @@ impl<'a> Parser<'a> {
                         continue;
                     }
 
-                    let var_name =
-                        Self::read_word_while(&mut chars, &mut cursor, |c| c != '}' && c != '[');
-                    if Self::consume_word_char_if(&mut chars, &mut cursor, '[') {
+                    let mut var_name =
+                        Self::read_word_while_joining_continuations(&mut chars, &mut cursor, |c| {
+                            !matches!(c, '}' | '[' | '\\')
+                        });
+                    if !matches!(Self::char_after_continuations(&chars), Some('}' | '[')) {
+                        var_name.push_str(&Self::read_word_while(&mut chars, &mut cursor, |c| {
+                            c != '}' && c != '['
+                        }));
+                    }
+                    if Self::consume_word_char_after_continuations_if(&mut chars, &mut cursor, '[')
+                    {
                         let (index, raw_index) =
                             self.read_array_index(&mut chars, &mut cursor, source_backed);
-                        Self::consume_word_char_if(&mut chars, &mut cursor, '}');
+                        Self::consume_word_char_after_continuations_if(
+                            &mut chars,
+                            &mut cursor,
+                            '}',
+                        );
                         let subscript = self.subscript_from_source_text(
                             index,
                             raw_index,
@@ -973,7 +1176,11 @@ impl<'a> Parser<'a> {
                         );
                         Self::push_word_part(parts, part, part_start, cursor);
                     } else {
-                        Self::consume_word_char_if(&mut chars, &mut cursor, '}');
+                        Self::consume_word_char_after_continuations_if(
+                            &mut chars,
+                            &mut cursor,
+                            '}',
+                        );
                         let part = self.parameter_word_part_from_legacy(
                             WordPart::Length(Box::new(
                                 self.parameter_var_ref(part_start, "${#", &var_name, None, cursor),
@@ -1001,8 +1208,8 @@ impl<'a> Parser<'a> {
                         continue;
                     }
 
-                    let mut var_name = Self::read_word_while(&mut chars, &mut cursor, |c| {
-                        !matches!(
+                    let ends_indirect_name = |c: char| {
+                        matches!(
                             c,
                             '}' | '['
                                 | '*'
@@ -1018,7 +1225,17 @@ impl<'a> Parser<'a> {
                                 | '^'
                                 | ','
                         )
-                    });
+                    };
+                    Self::skip_line_continuations(&mut chars, &mut cursor);
+                    let mut var_name =
+                        Self::read_word_while_joining_continuations(&mut chars, &mut cursor, |c| {
+                            c != '\\' && !ends_indirect_name(c)
+                        });
+                    if !Self::char_after_continuations(&chars).is_none_or(ends_indirect_name) {
+                        var_name.push_str(&Self::read_word_while(&mut chars, &mut cursor, |c| {
+                            !ends_indirect_name(c)
+                        }));
+                    }
 
                     if var_name.is_empty()
                         && matches!(
@@ -1028,6 +1245,7 @@ impl<'a> Parser<'a> {
                     {
                         var_name.push(Self::next_word_char_unwrap(&mut chars, &mut cursor));
                     }
+                    Self::skip_line_continuations(&mut chars, &mut cursor);
 
                     let subscript = if Self::consume_word_char_if(&mut chars, &mut cursor, '[') {
                         let (index, raw_index) =
@@ -1040,6 +1258,7 @@ impl<'a> Parser<'a> {
                     } else {
                         None
                     };
+                    Self::skip_line_continuations(&mut chars, &mut cursor);
 
                     if Self::consume_word_char_if(&mut chars, &mut cursor, '}') {
                         let reference =
@@ -1061,7 +1280,7 @@ impl<'a> Parser<'a> {
                         );
                         Self::push_word_part(parts, part, part_start, cursor);
                     } else if Self::consume_word_char_if(&mut chars, &mut cursor, ':') {
-                        let operator = match chars.peek().copied() {
+                        let operator = match Self::char_after_continuations(&chars) {
                             Some('-') => Some(ParameterOp::UseDefault),
                             Some('=') => Some(ParameterOp::AssignDefault),
                             Some('+') => Some(ParameterOp::UseReplacement),
@@ -1069,6 +1288,7 @@ impl<'a> Parser<'a> {
                             _ => None,
                         };
                         if let Some(operator) = operator {
+                            Self::skip_line_continuations(&mut chars, &mut cursor);
                             Self::next_word_char_unwrap(&mut chars, &mut cursor);
                             let operand =
                                 self.read_brace_operand(&mut chars, &mut cursor, source_backed);
@@ -1148,8 +1368,11 @@ impl<'a> Parser<'a> {
                             self.parameter_var_ref(part_start, "${!", &var_name, subscript, cursor);
                         let part = match Self::next_word_char_unwrap(&mut chars, &mut cursor) {
                             '#' => {
-                                let longest =
-                                    Self::consume_word_char_if(&mut chars, &mut cursor, '#');
+                                let longest = Self::consume_word_char_after_continuations_if(
+                                    &mut chars,
+                                    &mut cursor,
+                                    '#',
+                                );
                                 let operand_text =
                                     self.read_brace_operand(&mut chars, &mut cursor, source_backed);
                                 let pattern = self.pattern_from_source_text(&operand_text);
@@ -1166,8 +1389,11 @@ impl<'a> Parser<'a> {
                                 )
                             }
                             '%' => {
-                                let longest =
-                                    Self::consume_word_char_if(&mut chars, &mut cursor, '%');
+                                let longest = Self::consume_word_char_after_continuations_if(
+                                    &mut chars,
+                                    &mut cursor,
+                                    '%',
+                                );
                                 let operand_text =
                                     self.read_brace_operand(&mut chars, &mut cursor, source_backed);
                                 let pattern = self.pattern_from_source_text(&operand_text);
@@ -1184,8 +1410,11 @@ impl<'a> Parser<'a> {
                                 )
                             }
                             '/' => {
-                                let replace_all =
-                                    Self::consume_word_char_if(&mut chars, &mut cursor, '/');
+                                let replace_all = Self::consume_word_char_after_continuations_if(
+                                    &mut chars,
+                                    &mut cursor,
+                                    '/',
+                                );
                                 let pattern_text = self.read_replacement_pattern(
                                     &mut chars,
                                     &mut cursor,
@@ -1298,9 +1527,10 @@ impl<'a> Parser<'a> {
                     continue;
                 }
 
-                let mut var_name = Self::read_word_while(&mut chars, &mut cursor, |c| {
-                    c.is_ascii_alphanumeric() || c == '_'
-                });
+                let mut var_name =
+                    Self::read_word_while_joining_continuations(&mut chars, &mut cursor, |c| {
+                        c.is_ascii_alphanumeric() || c == '_'
+                    });
 
                 if var_name.is_empty()
                     && let Some(&c) = chars.peek()
@@ -1308,6 +1538,7 @@ impl<'a> Parser<'a> {
                 {
                     var_name.push(Self::next_word_char_unwrap(&mut chars, &mut cursor));
                 }
+                Self::skip_line_continuations(&mut chars, &mut cursor);
 
                 if var_name.is_empty()
                     && self.dialect.features().zsh_parameter_modifiers
@@ -1336,17 +1567,20 @@ impl<'a> Parser<'a> {
                         raw_index,
                         SubscriptInterpretation::Contextual,
                     );
+                    Self::skip_line_continuations(&mut chars, &mut cursor);
 
                     let part = if let Some(next_c) = chars.peek().copied() {
                         if next_c == ':' {
                             let mut lookahead = chars.clone();
                             lookahead.next();
+                            Self::skip_line_continuations(&mut lookahead, &mut Position::new());
                             let is_param_op = matches!(
                                 lookahead.peek(),
                                 Some(&'-') | Some(&'=') | Some(&'+') | Some(&'?')
                             );
                             if is_param_op {
                                 Self::next_word_char_unwrap(&mut chars, &mut cursor);
+                                Self::skip_line_continuations(&mut chars, &mut cursor);
                                 let op_char = Self::next_word_char_unwrap(&mut chars, &mut cursor);
                                 let operand =
                                     self.read_brace_operand(&mut chars, &mut cursor, source_backed);
@@ -1428,7 +1662,11 @@ impl<'a> Parser<'a> {
                             )
                         } else if next_c == '#' {
                             Self::next_word_char_unwrap(&mut chars, &mut cursor);
-                            let longest = Self::consume_word_char_if(&mut chars, &mut cursor, '#');
+                            let longest = Self::consume_word_char_after_continuations_if(
+                                &mut chars,
+                                &mut cursor,
+                                '#',
+                            );
                             let operand_text =
                                 self.read_brace_operand(&mut chars, &mut cursor, source_backed);
                             let pattern = self.pattern_from_source_text(&operand_text);
@@ -1451,7 +1689,11 @@ impl<'a> Parser<'a> {
                             )
                         } else if next_c == '%' {
                             Self::next_word_char_unwrap(&mut chars, &mut cursor);
-                            let longest = Self::consume_word_char_if(&mut chars, &mut cursor, '%');
+                            let longest = Self::consume_word_char_after_continuations_if(
+                                &mut chars,
+                                &mut cursor,
+                                '%',
+                            );
                             let operand_text =
                                 self.read_brace_operand(&mut chars, &mut cursor, source_backed);
                             let pattern = self.pattern_from_source_text(&operand_text);
@@ -1474,8 +1716,11 @@ impl<'a> Parser<'a> {
                             )
                         } else if next_c == '/' {
                             Self::next_word_char_unwrap(&mut chars, &mut cursor);
-                            let replace_all =
-                                Self::consume_word_char_if(&mut chars, &mut cursor, '/');
+                            let replace_all = Self::consume_word_char_after_continuations_if(
+                                &mut chars,
+                                &mut cursor,
+                                '/',
+                            );
                             let pattern_text = self.read_replacement_pattern(
                                 &mut chars,
                                 &mut cursor,
@@ -1536,12 +1781,15 @@ impl<'a> Parser<'a> {
                             )
                         } else if next_c == '^' {
                             Self::next_word_char_unwrap(&mut chars, &mut cursor);
-                            let operator =
-                                if Self::consume_word_char_if(&mut chars, &mut cursor, '^') {
-                                    ParameterOp::UpperAll
-                                } else {
-                                    ParameterOp::UpperFirst
-                                };
+                            let operator = if Self::consume_word_char_after_continuations_if(
+                                &mut chars,
+                                &mut cursor,
+                                '^',
+                            ) {
+                                ParameterOp::UpperAll
+                            } else {
+                                ParameterOp::UpperFirst
+                            };
                             let operand =
                                 if Self::consume_word_char_if(&mut chars, &mut cursor, '}') {
                                     None
@@ -1566,12 +1814,15 @@ impl<'a> Parser<'a> {
                             )
                         } else if next_c == ',' {
                             Self::next_word_char_unwrap(&mut chars, &mut cursor);
-                            let operator =
-                                if Self::consume_word_char_if(&mut chars, &mut cursor, ',') {
-                                    ParameterOp::LowerAll
-                                } else {
-                                    ParameterOp::LowerFirst
-                                };
+                            let operator = if Self::consume_word_char_after_continuations_if(
+                                &mut chars,
+                                &mut cursor,
+                                ',',
+                            ) {
+                                ParameterOp::LowerAll
+                            } else {
+                                ParameterOp::LowerFirst
+                            };
                             let operand =
                                 if Self::consume_word_char_if(&mut chars, &mut cursor, '}') {
                                     None
@@ -1685,8 +1936,30 @@ impl<'a> Parser<'a> {
                     continue;
                 }
 
+                if let Some(part) = self.parse_zsh_bare_length_or_set_test(
+                    &mut chars,
+                    &mut cursor,
+                    part_start,
+                    source_backed,
+                ) {
+                    Self::push_word_part(parts, part, part_start, cursor);
+                    current_start = cursor;
+                    continue;
+                }
+
                 if matches!(c, '?' | '#' | '@' | '*' | '!' | '$' | '-') || c.is_ascii_digit() {
-                    let name = Self::next_word_char_unwrap(&mut chars, &mut cursor).to_string();
+                    let first = Self::next_word_char_unwrap(&mut chars, &mut cursor);
+                    let mut name = first.to_string();
+                    // zsh reads `$10` as the tenth positional unless KSH_ARRAYS is on.
+                    if first.is_ascii_digit()
+                        && self.zsh_unbraced_subscripts_enabled_at(part_start.offset())
+                    {
+                        name.push_str(&Self::read_word_while_joining_continuations(
+                            &mut chars,
+                            &mut cursor,
+                            |c| c.is_ascii_digit(),
+                        ));
+                    }
                     Self::push_word_part(
                         parts,
                         WordPart::Variable(name.into()),
@@ -1695,24 +1968,17 @@ impl<'a> Parser<'a> {
                     );
                     current_start = cursor;
                 } else {
-                    let mut var_name = String::new();
-                    if self.dialect == ShellDialect::Zsh && chars.peek() == Some(&'+') {
-                        let mut lookahead = chars.clone();
-                        lookahead.next();
-                        if lookahead
-                            .peek()
-                            .is_some_and(|next| next.is_ascii_alphanumeric() || *next == '_')
-                        {
-                            var_name.push(Self::next_word_char_unwrap(&mut chars, &mut cursor));
-                        }
-                    }
-                    var_name.push_str(&Self::read_word_while(&mut chars, &mut cursor, |c| {
-                        c.is_ascii_alphanumeric() || c == '_'
-                    }));
+                    let var_name =
+                        Self::read_word_while_joining_continuations(&mut chars, &mut cursor, |c| {
+                            c.is_ascii_alphanumeric() || c == '_'
+                        });
                     if !var_name.is_empty() {
-                        let part = if self.dialect == ShellDialect::Zsh
-                            && Self::consume_word_char_if(&mut chars, &mut cursor, '[')
-                        {
+                        let part = if self.zsh_unbraced_subscripts_enabled_at(part_start.offset())
+                            && Self::consume_word_char_after_continuations_if(
+                                &mut chars,
+                                &mut cursor,
+                                '[',
+                            ) {
                             let (index, raw_index) =
                                 self.read_array_index(&mut chars, &mut cursor, source_backed);
                             let subscript = self.subscript_from_source_text(
@@ -1748,6 +2014,7 @@ impl<'a> Parser<'a> {
         }
 
         self.flush_literal_part(parts, &mut current, current_start, cursor, source_backed);
+        self.brace_operand_single_quotes_literal = enclosing_single_quotes_literal;
 
         if parts.is_empty() {
             Self::push_word_part(
@@ -1758,4 +2025,40 @@ impl<'a> Parser<'a> {
             );
         }
     }
+}
+
+/// Like `((`, `$((` is arithmetic only when the first `)` closing past the inner `(` is doubled;
+/// otherwise it is `$(` around a subshell, as in `$( (cmd) )`.
+fn dollar_double_paren_opens_arithmetic(mut chars: impl Iterator<Item = char>) -> bool {
+    let mut depth = 0_usize;
+    let mut braces = 0_usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+    let mut escaped = false;
+    let mut previous = None;
+    while let Some(ch) = chars.next() {
+        let after_dollar = previous.replace(ch) == Some('$');
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        let plain = !in_double && !in_backtick;
+        match ch {
+            '\'' if in_single => in_single = false,
+            _ if in_single => {}
+            '\\' => escaped = true,
+            '\'' if plain && braces == 0 => in_single = true,
+            '"' if !in_backtick => in_double = !in_double,
+            '`' if !in_double => in_backtick = !in_backtick,
+            '{' if after_dollar || braces > 0 => braces += 1,
+            '}' if braces > 0 => braces -= 1,
+            '(' if plain && braces == 0 => depth += 1,
+            ')' if plain && braces == 0 && depth > 0 => depth -= 1,
+            // Text cut short by an enclosing scan cannot show a single `)`, so it stays arithmetic.
+            ')' if plain && braces == 0 => return chars.next().is_none_or(|next| next == ')'),
+            _ => {}
+        }
+    }
+    true
 }

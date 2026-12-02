@@ -50,6 +50,7 @@ impl<'a> Parser<'a> {
                     comments,
                     sequence.span.end.offset(),
                 ));
+            sequence.span = Span::at(sequence.span.end);
             return;
         }
 
@@ -63,9 +64,7 @@ impl<'a> Parser<'a> {
 
             let mut nested = Self::take_comments_before(comments, stmt.span.end.offset());
             Self::attach_comments_to_stmt_with_source(source, stmt, &mut nested);
-            if !nested.is_empty() {
-                stmt.leading_comments.extend(nested);
-            }
+            Self::keep_interior_comments(stmt, nested);
 
             if stmt.inline_comment.is_none()
                 && comments
@@ -82,6 +81,41 @@ impl<'a> Parser<'a> {
                 comments,
                 sequence.span.end.offset(),
             ));
+        // Sequence spans cover the body region while comments are partitioned, then shrink to the statements.
+        if let (Some(first), Some(last)) = (sequence.stmts.first(), sequence.stmts.last()) {
+            sequence.span = Span::from_positions(first.span.start, last.span.end);
+        }
+    }
+
+    /// Comments before `stmt` lead it; comments inside it go to nested owners or stay as interior comments.
+    fn attach_comments_to_nested_stmt_with_source(
+        source: &str,
+        stmt: &mut Stmt,
+        comments: &mut VecDeque<Comment>,
+    ) {
+        stmt.leading_comments.extend(Self::take_comments_before(
+            comments,
+            stmt.span.start.offset(),
+        ));
+        let mut nested = Self::take_comments_before(comments, stmt.span.end.offset());
+        Self::attach_comments_to_stmt_with_source(source, stmt, &mut nested);
+        Self::keep_interior_comments(stmt, nested);
+    }
+
+    /// Comments inside a command or process substitution already belong to that substitution's body.
+    fn keep_interior_comments(stmt: &mut Stmt, comments: VecDeque<Comment>) {
+        if comments.is_empty() {
+            return;
+        }
+        let mut substitutions = Vec::new();
+        collect_stmt_substitution_spans(stmt, &mut substitutions);
+        stmt.interior_comments
+            .extend(comments.into_iter().filter(|comment| {
+                let start = Self::comment_start(*comment);
+                !substitutions
+                    .iter()
+                    .any(|span| span.start.offset() <= start && start < span.end.offset())
+            }));
     }
 
     pub(super) fn attach_comments_to_stmt_with_source(
@@ -91,51 +125,33 @@ impl<'a> Parser<'a> {
     ) {
         match &mut stmt.command {
             AstCommand::Binary(binary) => {
-                let mut left_comments =
-                    Self::take_comments_before(comments, binary.left.span.end.offset());
-                Self::attach_comments_to_stmt_with_source(
+                Self::attach_comments_to_nested_stmt_with_source(
                     source,
                     binary.left.as_mut(),
-                    &mut left_comments,
+                    comments,
                 );
-                if !left_comments.is_empty() {
-                    binary.left.leading_comments.extend(left_comments);
-                }
-
-                let mut right_comments = std::mem::take(comments);
-                Self::attach_comments_to_stmt_with_source(
+                Self::attach_comments_to_nested_stmt_with_source(
                     source,
                     binary.right.as_mut(),
-                    &mut right_comments,
+                    comments,
                 );
-                if !right_comments.is_empty() {
-                    binary.right.leading_comments.extend(right_comments);
-                }
             }
             AstCommand::Compound(compound) => {
                 Self::attach_comments_to_compound_with_source(source, compound, comments);
             }
             AstCommand::Function(function) => {
-                let mut body_comments = std::mem::take(comments);
-                Self::attach_comments_to_stmt_with_source(
+                Self::attach_comments_to_nested_stmt_with_source(
                     source,
                     function.body.as_mut(),
-                    &mut body_comments,
+                    comments,
                 );
-                if !body_comments.is_empty() {
-                    function.body.leading_comments.extend(body_comments);
-                }
             }
             AstCommand::AnonymousFunction(function) => {
-                let mut body_comments = std::mem::take(comments);
-                Self::attach_comments_to_stmt_with_source(
+                Self::attach_comments_to_nested_stmt_with_source(
                     source,
                     function.body.as_mut(),
-                    &mut body_comments,
+                    comments,
                 );
-                if !body_comments.is_empty() {
-                    function.body.leading_comments.extend(body_comments);
-                }
             }
             AstCommand::Simple(_) | AstCommand::Builtin(_) | AstCommand::Decl(_) => {}
         }
@@ -274,6 +290,11 @@ impl<'a> Parser<'a> {
                         &mut body_comments,
                     );
                     case.body.trailing_comments.extend(body_comments);
+                    if case.body.is_empty()
+                        && let Some(terminator_span) = case.terminator_span
+                    {
+                        case.body.span = Span::at(terminator_span.start);
+                    }
                 }
             }
             CompoundCommand::Select(command) => {
@@ -285,7 +306,8 @@ impl<'a> Parser<'a> {
                 );
                 command.body.trailing_comments.extend(body_comments);
             }
-            CompoundCommand::Subshell(body) | CompoundCommand::BraceGroup(body) => {
+            CompoundCommand::Subshell(SubshellCommand { body, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) => {
                 let mut body_comments = std::mem::take(comments);
                 Self::attach_comments_to_stmt_seq_with_source(source, body, &mut body_comments);
                 body.trailing_comments.extend(body_comments);
@@ -313,29 +335,82 @@ impl<'a> Parser<'a> {
             }
             CompoundCommand::Time(command) => {
                 if let Some(inner) = &mut command.command {
-                    let mut inner_comments = std::mem::take(comments);
-                    Self::attach_comments_to_stmt_with_source(
+                    Self::attach_comments_to_nested_stmt_with_source(
                         source,
                         inner.as_mut(),
-                        &mut inner_comments,
+                        comments,
                     );
-                    if !inner_comments.is_empty() {
-                        inner.leading_comments.extend(inner_comments);
-                    }
                 }
             }
             CompoundCommand::Coproc(command) => {
-                let mut body_comments = std::mem::take(comments);
-                Self::attach_comments_to_stmt_with_source(
+                Self::attach_comments_to_nested_stmt_with_source(
                     source,
                     command.body.as_mut(),
-                    &mut body_comments,
+                    comments,
                 );
-                if !body_comments.is_empty() {
-                    command.body.leading_comments.extend(body_comments);
-                }
             }
             CompoundCommand::Arithmetic(_) | CompoundCommand::Conditional(_) => {}
+        }
+    }
+}
+
+fn collect_stmt_substitution_spans(stmt: &Stmt, spans: &mut Vec<Span>) {
+    for redirect in stmt.redirects.iter() {
+        if let Some(word) = redirect.word_target() {
+            collect_word_substitution_spans(&word.parts, spans);
+        }
+    }
+    let assignments = |assignments: &[Assignment], spans: &mut Vec<Span>| {
+        for assignment in assignments {
+            match &assignment.value {
+                AssignmentValue::Scalar(word) => {
+                    collect_word_substitution_spans(&word.parts, spans)
+                }
+                AssignmentValue::Compound(array) => {
+                    for element in &array.elements {
+                        collect_word_substitution_spans(&element.value().parts, spans);
+                    }
+                }
+            }
+        }
+    };
+    match &stmt.command {
+        AstCommand::Simple(command) => {
+            assignments(&command.assignments, spans);
+            for word in std::iter::once(&command.name).chain(&command.args) {
+                collect_word_substitution_spans(&word.parts, spans);
+            }
+        }
+        AstCommand::Decl(command) => {
+            assignments(&command.assignments, spans);
+            for operand in &command.operands {
+                match operand {
+                    DeclOperand::Flag(word) | DeclOperand::Dynamic(word) => {
+                        collect_word_substitution_spans(&word.parts, spans);
+                    }
+                    DeclOperand::Assignment(assignment) => {
+                        assignments(std::slice::from_ref(assignment), spans);
+                    }
+                    DeclOperand::Name(_) => {}
+                }
+            }
+        }
+        AstCommand::Builtin(_)
+        | AstCommand::Binary(_)
+        | AstCommand::Compound(_)
+        | AstCommand::Function(_)
+        | AstCommand::AnonymousFunction(_) => {}
+    }
+}
+
+fn collect_word_substitution_spans(parts: &[WordPartNode], spans: &mut Vec<Span>) {
+    for part in parts {
+        match &part.kind {
+            WordPart::CommandSubstitution { .. } | WordPart::ProcessSubstitution { .. } => {
+                spans.push(part.span);
+            }
+            WordPart::DoubleQuoted { parts, .. } => collect_word_substitution_spans(parts, spans),
+            _ => {}
         }
     }
 }

@@ -132,7 +132,8 @@ pub(crate) fn walk_compound_command<V: AstVisitor + ?Sized>(
             }
             visitor.visit_stmt_seq(&command.body);
         }
-        CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
+        CompoundCommand::Subshell(SubshellCommand { body: commands, .. })
+        | CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => {
             visitor.visit_stmt_seq(commands);
         }
         CompoundCommand::Arithmetic(command) => {
@@ -235,6 +236,12 @@ pub(crate) fn walk_conditional_expr<V: AstVisitor + ?Sized>(
         ConditionalExpr::Word(word) | ConditionalExpr::Regex(word) => visitor.visit_word(word),
         ConditionalExpr::Pattern(pattern) => visitor.visit_pattern(pattern),
         ConditionalExpr::VarRef(reference) => visitor.visit_var_ref(reference),
+        ConditionalExpr::Module(expression) => {
+            visitor.visit_word(&expression.name);
+            for operand in &expression.operands {
+                visitor.visit_word(operand);
+            }
+        }
     }
 }
 
@@ -528,6 +535,9 @@ fn walk_zsh_parameter_expansion<V: AstVisitor + ?Sized>(
         ZshExpansionTarget::Nested(parameter) => visitor.visit_parameter_expansion(parameter),
         ZshExpansionTarget::Word(word) => visitor.visit_word(word),
         ZshExpansionTarget::Empty => {}
+    }
+    for subscript in &syntax.chained_subscripts {
+        visitor.visit_subscript(subscript);
     }
     for modifier in &syntax.modifiers {
         if let Some(argument) = &modifier.argument {

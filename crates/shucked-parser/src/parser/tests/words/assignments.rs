@@ -13,6 +13,67 @@ fn test_parse_assignment_value_after_line_continuation() {
 }
 
 #[test]
+fn test_array_line_continuations_are_not_elements() {
+    let input = "a=( \\\n  x \\\n  y\\\nz )\n";
+    for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+        let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+        let command = expect_simple(&script.body[0]);
+        let AssignmentValue::Compound(array) = &command.assignments[0].value else {
+            panic!("expected compound assignment");
+        };
+        let elements = array
+            .elements
+            .iter()
+            .map(|element| {
+                let ArrayElem::Sequential(value) = element else {
+                    panic!("expected sequential element");
+                };
+                top_level_part_slices(&value.word, input).concat()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(elements, ["x", "yz"], "{dialect:?}");
+    }
+}
+
+#[test]
+fn test_bash_rejects_bare_paren_groups_in_array_elements() {
+    let rejected = [
+        "a=( (x) )\n",
+        "a=( x(y) )\n",
+        "a=( [1]=(x) )\n",
+        "a=( x[(1)] )\n",
+        "a+=( ((x)) )\n",
+        "declare -a a=( (x) )\n",
+    ];
+    for source in rejected {
+        let output = Parser::with_dialect(source, ShellDialect::Bash).parse();
+        assert_eq!(output.status, ParseStatus::Recovered, "{source:?}");
+        assert!(
+            output
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message == "unexpected '(' in array element"),
+            "{source:?}"
+        );
+        let zsh = Parser::with_dialect(source, ShellDialect::Zsh).parse();
+        assert_eq!(zsh.status, ParseStatus::Clean, "zsh {source:?}");
+    }
+
+    let accepted = [
+        "a=( x@(y) ?(z) )\n",
+        "a=( $(x) <(y) x>(z) )\n",
+        "a=( [(1)]=y [1+(2)]=z )\n",
+        "a=( ${x:-(} `echo (` x\\(y\\) )\n",
+        "a=( $[(1)] $(( (1) )) )\n",
+        "a=( \"(x)\" '(y)' $'a\\'(' )\n",
+    ];
+    for source in accepted {
+        let output = Parser::with_dialect(source, ShellDialect::Bash).parse();
+        assert_eq!(output.status, ParseStatus::Clean, "{source:?}");
+    }
+}
+
+#[test]
 fn test_nested_expansion_in_array_subscript() {
     // ${arr[$RANDOM % ${#arr[@]}]} must parse without error.
     // The subscript contains ${#arr[@]} which has its own [ and ].
@@ -70,6 +131,108 @@ fn test_indexed_assignment_with_spaces_in_subscript_parses() {
 }
 
 #[test]
+fn test_zsh_spaced_subscript_is_a_command_word_not_an_assignment() {
+    let input = "a[x y]=v<1-2>w; print ok\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    assert_eq!(script.body.len(), 2);
+
+    let command = expect_simple(&script.body[0]);
+    assert!(command.assignments.is_empty());
+    assert_eq!(command.name.span.slice(input), "a[x");
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|arg| arg.span.slice(input))
+            .collect::<Vec<_>>(),
+        vec!["y]=v<1-2>w"]
+    );
+}
+
+#[test]
+fn test_spaced_subscript_assignment_value_scan_stops_at_word_end() {
+    let input = "a[x y]=v<1-2>w\nb[x y]=v`echo a b`w\nc[x y]=v{; echo hi\n";
+    let script = Parser::new(input).parse().unwrap().file;
+    assert_eq!(script.body.len(), 4);
+
+    let first = &script.body[0];
+    let AstCommand::Simple(command) = &first.command else {
+        panic!("expected simple command");
+    };
+    let AssignmentValue::Scalar(value) = &command.assignments[0].value else {
+        panic!("expected scalar value");
+    };
+    assert_eq!(value.span.slice(input), "v");
+    assert_eq!(
+        first
+            .redirects
+            .iter()
+            .map(|redirect| redirect_word_target(redirect).span.slice(input))
+            .collect::<Vec<_>>(),
+        vec!["1-2", "w"]
+    );
+
+    let mut values = Vec::new();
+    for stmt in script.body.iter().skip(1).take(2) {
+        let AstCommand::Simple(command) = &stmt.command else {
+            panic!("expected simple command");
+        };
+        let AssignmentValue::Scalar(value) = &command.assignments[0].value else {
+            panic!("expected scalar value");
+        };
+        values.push(value.span.slice(input));
+    }
+    assert_eq!(values, vec!["v`echo a b`w", "v{"]);
+    assert_eq!(expect_simple(&script.body[3]).name.render(input), "echo");
+}
+
+#[test]
+fn test_bash_text_glued_to_compound_assignment_makes_a_scalar() {
+    let input = "a=(1 2)x\nb[1]=(1 $v)\"y\"\nc=(1 2)# echo hi\ndeclare -a d=(1 2)# e\n";
+    let script = Parser::new(input).parse().unwrap().file;
+    assert_eq!(script.body.len(), 4);
+
+    let mut values = Vec::new();
+    for stmt in script.body.iter().take(3) {
+        let AstCommand::Simple(command) = &stmt.command else {
+            panic!("expected simple command");
+        };
+        let AssignmentValue::Scalar(value) = &command.assignments[0].value else {
+            panic!("expected scalar value");
+        };
+        values.push(value.span.slice(input));
+    }
+    assert_eq!(values, vec!["(1 2)x", "(1 $v)\"y\"", "(1 2)#"]);
+    assert_eq!(expect_simple(&script.body[2]).name.render(input), "echo");
+
+    let AstCommand::Decl(decl) = &script.body[3].command else {
+        panic!("expected declaration");
+    };
+    let DeclOperand::Assignment(assignment) = &decl.operands[1] else {
+        panic!("expected assignment operand");
+    };
+    let AssignmentValue::Scalar(value) = &assignment.value else {
+        panic!("expected scalar declaration value");
+    };
+    assert_eq!(value.span.slice(input), "(1 2)#");
+    assert!(matches!(&decl.operands[2], DeclOperand::Name(name) if name.name.as_str() == "e"));
+
+    let zsh = Parser::with_dialect("a=(1 2)x\n", ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let command = expect_simple(&zsh.body[0]);
+    assert!(matches!(
+        command.assignments[0].value,
+        AssignmentValue::Compound(_)
+    ));
+    assert_eq!(command.name.render("a=(1 2)x\n"), "x");
+}
+
+#[test]
 fn test_parenthesized_indexed_assignment_is_not_function_definition() {
     let input = "a[(1+2)*3]=9\n";
     let script = Parser::new(input).parse().unwrap().file;
@@ -81,6 +244,41 @@ fn test_parenthesized_indexed_assignment_is_not_function_definition() {
     assert_eq!(command.assignments[0].target.name, "a");
     expect_subscript(&command.assignments[0].target, input, "(1+2)*3");
     assert!(command.name.render(input).is_empty());
+}
+
+#[test]
+fn test_zsh_indexed_assignment_with_subscript_flags_in_target() {
+    let input = "a[$k[(i)x]]=1\nb[(1+2)*3]=9\nargv[(r)--library]=()\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    assert_eq!(script.body.len(), 3);
+
+    let mut subscripts = Vec::new();
+    for stmt in script.body.iter() {
+        let AstCommand::Simple(command) = &stmt.command else {
+            panic!("expected simple command");
+        };
+        assert!(command.name.render(input).is_empty());
+        let [assignment] = &command.assignments[..] else {
+            panic!("expected one assignment");
+        };
+        let subscript = assignment
+            .target
+            .subscript
+            .as_ref()
+            .expect("expected subscripted target");
+        subscripts.push((assignment.target.name.as_str(), subscript.text.slice(input)));
+    }
+    assert_eq!(
+        subscripts,
+        vec![
+            ("a", "$k[(i)x]"),
+            ("b", "(1+2)*3"),
+            ("argv", "(r)--library")
+        ]
+    );
 }
 
 #[test]
@@ -224,6 +422,47 @@ fn test_non_arithmetic_subscripts_leave_companion_ast_empty() {
         .expect("expected third array subscript");
     assert_eq!(subscript.selector(), None);
     assert!(subscript.arithmetic_ast.is_none());
+}
+
+#[test]
+fn test_zsh_array_elements_that_look_like_reserved_words_and_open_brackets() {
+    for input in [
+        "a=( do if { [[ FOO=1 (x|y) )\necho next\n",
+        "f() {\n  a=( do\n    if { [[\n    FOO=1 (x|y)\n  )\n}\necho next\n",
+        "a=( [ x )\necho next\n",
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        assert_eq!(script.body.len(), 2, "{input:?}");
+        assert_eq!(
+            expect_simple(&script.body[1]).name.render(input),
+            "echo",
+            "{input:?}"
+        );
+    }
+
+    let input = "a=( do if { [[ FOO=1 (x|y) )\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let command = expect_simple(&script.body[0]);
+    let AssignmentValue::Compound(array) = &command.assignments[0].value else {
+        panic!("expected compound array assignment");
+    };
+    assert_eq!(
+        array
+            .elements
+            .iter()
+            .map(|element| match element {
+                ArrayElem::Sequential(word) => word.span.slice(input),
+                other => panic!("expected sequential element, got {other:?}"),
+            })
+            .collect::<Vec<_>>(),
+        vec!["do", "if", "{", "[[", "FOO=1", "(x|y)"]
+    );
 }
 
 #[test]
@@ -891,7 +1130,7 @@ fn test_parse_declare_array_preserves_quoted_command_substitution_elements() {
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -972,7 +1211,7 @@ fn test_parse_declare_array_preserves_separator_comment_in_quoted_command_substi
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -1019,7 +1258,7 @@ fn test_parse_declare_array_preserves_piped_heredoc_without_spacing_in_command_s
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -1067,7 +1306,7 @@ fn test_parse_declare_array_preserves_parameter_expansion_with_right_paren_in_co
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -1114,7 +1353,7 @@ fn test_parse_declare_array_preserves_plain_case_words_in_command_substitution()
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -1155,7 +1394,7 @@ fn test_parse_declare_array_preserves_ansi_c_quotes_in_command_substitution() {
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -1196,7 +1435,7 @@ fn test_parse_declare_array_preserves_backticks_with_right_parens_in_command_sub
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -1238,7 +1477,7 @@ fn test_parse_declare_array_preserves_backticks_inside_parameter_expansions_in_c
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -1286,7 +1525,7 @@ fn test_parse_declare_array_preserves_process_substitutions_inside_parameter_exp
         panic!("expected function");
     };
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());

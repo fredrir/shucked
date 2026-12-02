@@ -170,10 +170,12 @@ pub(crate) struct SourceFactStore<'a> {
     pub(in crate::facts) backtick_double_escaped_parameter_spans: Vec<Span>,
     pub(in crate::facts) dollar_question_after_command_spans: Vec<Span>,
     pub(in crate::facts) unused_heredoc_spans: Vec<Span>,
-    pub(in crate::facts) heredoc_missing_end_spans: Vec<Span>,
+    pub(in crate::facts) heredoc_missing_end_facts: Vec<(Span, usize)>,
     pub(in crate::facts) heredoc_closer_not_alone_spans: Vec<Span>,
     pub(in crate::facts) misquoted_heredoc_close_spans: Vec<Span>,
     pub(in crate::facts) heredoc_end_space_spans: Vec<Span>,
+    /// Heredoc redirect and the blanks after a closer the shells would not accept.
+    pub(in crate::facts) heredoc_trailing_blank_closer_facts: Vec<(Span, Span)>,
     pub(in crate::facts) indented_heredoc_close_facts: OnceLock<Vec<(Span, Span)>>,
     pub(in crate::facts) echo_here_doc_spans: Vec<Span>,
     pub(in crate::facts) spaced_tabstrip_close_spans: Vec<Span>,
@@ -528,6 +530,11 @@ impl<'facts, 'a> CommandFactQueries<'facts, 'a> {
     #[cfg(test)]
     pub(crate) fn command_id_for_command(self, command: &Command) -> Option<CommandId> {
         command_id_for_command(command, &self.facts.command.command_ids_by_span)
+    }
+
+    pub(crate) fn command_for_exact_span(self, span: Span) -> Option<CommandFactRef<'facts, 'a>> {
+        self.command_id_for_exact_span(span)
+            .map(|id| self.command(id))
     }
 
     fn command_id_for_exact_span(self, span: Span) -> Option<CommandId> {
@@ -1255,8 +1262,8 @@ impl<'facts, 'a> SourceFacts<'facts, 'a> {
         &self.facts.source_facts.unused_heredoc_spans
     }
 
-    pub(crate) fn heredoc_missing_end_spans(self) -> &'facts [Span] {
-        &self.facts.source_facts.heredoc_missing_end_spans
+    pub(crate) fn heredoc_missing_end_facts(self) -> &'facts [(Span, usize)] {
+        &self.facts.source_facts.heredoc_missing_end_facts
     }
 
     pub(crate) fn heredoc_closer_not_alone_spans(self) -> &'facts [Span] {
@@ -1269,6 +1276,10 @@ impl<'facts, 'a> SourceFacts<'facts, 'a> {
 
     pub(crate) fn heredoc_end_space_spans(self) -> &'facts [Span] {
         &self.facts.source_facts.heredoc_end_space_spans
+    }
+
+    pub(crate) fn heredoc_trailing_blank_closer_facts(self) -> &'facts [(Span, Span)] {
+        &self.facts.source_facts.heredoc_trailing_blank_closer_facts
     }
 
     pub(crate) fn indented_heredoc_close_facts(self) -> &'facts [(Span, Span)] {

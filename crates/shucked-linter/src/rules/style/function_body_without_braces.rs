@@ -28,7 +28,6 @@ pub fn function_body_without_braces(checker: &mut Checker) {
         return;
     }
 
-    let source = checker.source();
     let diagnostics = checker
         .facts()
         .command_facts()
@@ -36,8 +35,7 @@ pub fn function_body_without_braces(checker: &mut Checker) {
         .iter()
         .copied()
         .map(|span| {
-            Diagnostic::new(FunctionBodyWithoutBraces, span)
-                .with_fix(wrap_function_body_fix(span, source))
+            Diagnostic::new(FunctionBodyWithoutBraces, span).with_fix(wrap_function_body_fix(span))
         })
         .collect::<Vec<_>>();
 
@@ -46,26 +44,11 @@ pub fn function_body_without_braces(checker: &mut Checker) {
     }
 }
 
-fn wrap_function_body_fix(span: Span, source: &str) -> Fix {
-    let insert_end = trim_trailing_whitespace_offset(span, source);
+fn wrap_function_body_fix(span: Span) -> Fix {
     Fix::safe_edits([
         Edit::insertion(span.start.offset(), "{ "),
-        Edit::insertion(insert_end, "; }"),
+        Edit::insertion(span.end.offset(), "; }"),
     ])
-}
-
-fn trim_trailing_whitespace_offset(span: Span, source: &str) -> usize {
-    let mut offset = span.end.offset();
-    while offset > span.start.offset() {
-        let Some(ch) = source[..offset].chars().next_back() else {
-            break;
-        };
-        if !ch.is_whitespace() {
-            break;
-        }
-        offset -= ch.len_utf8();
-    }
-    offset
 }
 
 #[cfg(test)]
@@ -95,8 +78,8 @@ h() case x in x) :;; esac
                 .collect::<Vec<_>>(),
             vec![
                 "[[ -n \"$x\" ]]",
-                "if true; then :; fi\n",
-                "case x in x) :;; esac\n",
+                "if true; then :; fi",
+                "case x in x) :;; esac",
             ]
         );
     }

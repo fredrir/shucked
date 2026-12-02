@@ -3846,15 +3846,17 @@ pub(crate) fn collect_binding_values<'a>(
             }
         }
         Command::Compound(CompoundCommand::Foreach(command)) => {
-            if let Some(binding_id) =
-                binding_value_definition_id_for_span(semantic, command.variable_span)
-            {
-                binding_values.insert(
-                    binding_id,
-                    BindingValueFact::from_loop_words(
-                        command.words.iter().collect::<Vec<_>>().into_boxed_slice(),
-                    ),
-                );
+            for target in &command.targets {
+                if let Some(binding_id) =
+                    binding_value_definition_id_for_span(semantic, target.span)
+                {
+                    binding_values.insert(
+                        binding_id,
+                        BindingValueFact::from_loop_words(
+                            command.words.iter().collect::<Vec<_>>().into_boxed_slice(),
+                        ),
+                    );
+                }
             }
         }
         Command::Compound(CompoundCommand::Select(command)) => {

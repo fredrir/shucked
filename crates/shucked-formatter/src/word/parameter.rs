@@ -13,7 +13,7 @@ pub(super) fn push_parameter_word(
     let Some(syntax) = parameter.bourne() else {
         let raw = parameter.raw_body.slice(source);
         rendered.push_str("${");
-        rendered.push_str(&compact_raw_parameter_subscript(raw));
+        rendered.push_str(raw);
         rendered.push('}');
         return Ok(());
     };
@@ -109,10 +109,10 @@ pub(super) fn push_parameter_operand(
     operand: &shucked_ast::SourceText,
     context: RenderContext<'_, '_>,
 ) {
-    let operand = compact_parameter_operand_subscripts(operand.slice(context.source));
+    let operand = operand.slice(context.source);
     if operand.contains("$(") || operand.contains('`') {
         let mut normalized = String::new();
-        push_raw_shell_text_with_normalized_redirect_spacing(&mut normalized, &operand);
+        push_raw_shell_text_with_normalized_redirect_spacing(&mut normalized, operand);
         if let Some(command_normalized) =
             normalize_inline_command_substitutions_in_parameter_operand(
                 &normalized,
@@ -124,7 +124,7 @@ pub(super) fn push_parameter_operand(
             rendered.push_str(&normalized);
         }
     } else {
-        rendered.push_str(&operand);
+        rendered.push_str(operand);
     }
 }
 
@@ -188,41 +188,6 @@ pub(super) fn normalize_inline_parameter_command_substitution_body(
     (!formatted.is_empty() && !formatted.contains('\n')).then(|| formatted.to_string())
 }
 
-pub(super) fn compact_raw_parameter_subscript(raw: &str) -> String {
-    let Some(open) = raw.find('[') else {
-        return raw.to_string();
-    };
-    let Some(close) = raw.rfind(']') else {
-        return raw.to_string();
-    };
-    if close <= open {
-        return raw.to_string();
-    }
-    let mut rendered = String::with_capacity(raw.len());
-    rendered.push_str(&raw[..=open]);
-    rendered.push_str(&compact_dynamic_arithmetic_subscript(&raw[open + 1..close]));
-    rendered.push_str(&raw[close..]);
-    rendered
-}
-
-pub(super) fn compact_parameter_operand_subscripts(text: &str) -> String {
-    let Some(body) = text
-        .strip_prefix("${")
-        .and_then(|body| body.strip_suffix('}'))
-    else {
-        return text.to_string();
-    };
-    let compacted = compact_raw_parameter_subscript(body);
-    if compacted == body {
-        return text.to_string();
-    }
-    let mut rendered = String::with_capacity(text.len());
-    rendered.push_str("${");
-    rendered.push_str(&compacted);
-    rendered.push('}');
-    rendered
-}
-
 pub(super) fn render_parameter_expansion(
     rendered: &mut String,
     reference: &VarRef,
@@ -278,19 +243,19 @@ pub(super) fn render_parameter_expansion(
             if replace_all {
                 rendered.push('/');
             }
-            if let Some((raw_pattern, raw_replacement)) = raw_parameter_replacement_parts(
+            if let Some(raw_operands) = raw_parameter_replacement_operands(
                 raw_parameter_span,
                 reference,
                 replace_all,
                 source,
                 options,
             ) {
-                rendered.push_str(raw_pattern);
-                rendered.push('/');
-                rendered.push_str(raw_replacement);
+                rendered.push_str(raw_operands);
             } else {
                 render_parameter_replacement_pattern(rendered, pattern, env);
-                rendered.push('/');
+                if replacement_has_source_delimiter(pattern, replacement, source) {
+                    rendered.push('/');
+                }
                 push_parameter_replacement_text(rendered, replacement, source);
             }
         }
@@ -303,13 +268,29 @@ pub(super) fn render_parameter_expansion(
     Ok(())
 }
 
-pub(super) fn raw_parameter_replacement_parts<'a>(
+// Without a `/` in the source the replacement is empty, and writing one would respell the expansion.
+fn replacement_has_source_delimiter(
+    pattern: &Pattern,
+    replacement: &shucked_ast::SourceText,
+    source: &str,
+) -> bool {
+    if !replacement.is_source_backed() || !replacement.slice(source).is_empty() {
+        return true;
+    }
+    let replacement_start = replacement.span().start.offset();
+    replacement_start > pattern.span.end.offset()
+        && source
+            .get(..replacement_start)
+            .is_some_and(|before| before.ends_with('/'))
+}
+
+pub(super) fn raw_parameter_replacement_operands<'a>(
     raw_parameter_span: Option<shucked_ast::Span>,
     reference: &VarRef,
     replace_all: bool,
     source: &'a str,
     options: &ResolvedShellFormatOptions,
-) -> Option<(&'a str, &'a str)> {
+) -> Option<&'a str> {
     if options.simplify() || options.minify() {
         return None;
     }
@@ -324,36 +305,7 @@ pub(super) fn raw_parameter_replacement_parts<'a>(
         .offset()
         .checked_sub(raw_body_start)?;
     let operator = if replace_all { "//" } else { "/" };
-    let after_operator = raw.get(reference_end..)?.strip_prefix(operator)?;
-    Some(split_raw_parameter_replacement(after_operator))
-}
-
-pub(super) fn split_raw_parameter_replacement(raw: &str) -> (&str, &str) {
-    let mut escaped = false;
-    let mut parameter_depth = 0usize;
-    let mut chars = raw.char_indices().peekable();
-
-    while let Some((index, ch)) = chars.next() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-
-        match ch {
-            '\\' => escaped = true,
-            '$' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
-                chars.next();
-                parameter_depth += 1;
-            }
-            '}' if parameter_depth > 0 => parameter_depth -= 1,
-            '/' if parameter_depth == 0 => {
-                return (&raw[..index], &raw[index + '/'.len_utf8()..]);
-            }
-            _ => {}
-        }
-    }
-
-    (raw, "")
+    raw.get(reference_end..)?.strip_prefix(operator)
 }
 
 pub(super) fn render_parameter_replacement_pattern(
@@ -403,6 +355,13 @@ pub(crate) fn render_pattern_syntax_to_buf(
 ) {
     let source = context.source;
     let options = context.options;
+    // A process substitution read inside a pattern is far more likely a misread glob than code to reformat.
+    if pattern_contains_process_substitution(pattern)
+        && let Some(slice) = raw_pattern_source_slice(pattern, source)
+    {
+        rendered.push_str(slice);
+        return;
+    }
     if pattern_needs_formatter_rendering(pattern) {
         render_pattern_parts_syntax_to_buf(pattern, context, rendered);
         return;
@@ -423,6 +382,19 @@ pub(crate) fn render_pattern_syntax_to_buf(
     }
 
     pattern.render_syntax_to_buf(source, rendered);
+}
+
+fn pattern_contains_process_substitution(pattern: &Pattern) -> bool {
+    pattern.parts.iter().any(|part| match &part.kind {
+        PatternPart::Word(word) => word
+            .parts
+            .iter()
+            .any(|part| matches!(part.kind, WordPart::ProcessSubstitution { .. })),
+        PatternPart::Group { patterns, .. } => {
+            patterns.iter().any(pattern_contains_process_substitution)
+        }
+        _ => false,
+    })
 }
 
 pub(super) fn pattern_needs_formatter_rendering(pattern: &Pattern) -> bool {
@@ -446,12 +418,21 @@ pub(super) fn render_pattern_parts_syntax_to_buf(
                 render_word_syntax_to_buf(word, context, rendered);
             }
             PatternPart::Group { kind, patterns } => {
-                let _ = std::write!(rendered, "{}(", kind.prefix());
+                if !shucked_ast::pattern_group_is_bare(part.span, Some(context.source)) {
+                    rendered.push(kind.prefix());
+                }
+                rendered.push('(');
                 for (index, pattern) in patterns.iter().enumerate() {
                     if index > 0 {
                         rendered.push('|');
                     }
                     render_pattern_syntax_to_buf(pattern, context, rendered);
+                    // Blanks closing an alternative, as in `(a|*int )`, are part of the pattern.
+                    let source_text = pattern.span.slice(context.source);
+                    let blanks = &source_text[source_text.trim_end_matches([' ', '\t']).len()..];
+                    if !rendered.ends_with(blanks) {
+                        rendered.push_str(blanks);
+                    }
                 }
                 rendered.push(')');
             }

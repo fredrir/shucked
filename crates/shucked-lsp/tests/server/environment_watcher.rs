@@ -42,6 +42,32 @@ fn executable_install_and_removal_trigger_host_refresh() {
 }
 
 #[test]
+fn registering_new_inputs_refreshes_only_when_they_changed_after_watching_began() {
+    let temp = tempfile::tempdir().unwrap();
+    let existing = temp.path().join("existing");
+    std::fs::write(&existing, "#!/bin/sh\n").unwrap();
+    let missing = temp.path().join("missing");
+    let known = BTreeSet::from([existing.clone()]);
+    let known_fingerprints = fingerprints(&known);
+    let added = fingerprints(&BTreeSet::from([existing.clone(), missing]));
+    let later = SystemTime::now() + Duration::from_secs(3600);
+
+    assert!(!inputs_changed(&BTreeMap::new(), &added, later));
+    assert!(!inputs_changed(&known_fingerprints, &added, later));
+    assert!(inputs_changed(
+        &BTreeMap::new(),
+        &added,
+        SystemTime::UNIX_EPOCH
+    ));
+    std::fs::write(&existing, "#!/bin/sh\nexit 1\n").unwrap();
+    assert!(inputs_changed(
+        &known_fingerprints,
+        &fingerprints(&known),
+        later
+    ));
+}
+
+#[test]
 fn metadata_revalidation_detects_installation_and_removal_without_native_events() {
     let temp = tempfile::tempdir().unwrap();
     let candidate = temp.path().join("new-command");

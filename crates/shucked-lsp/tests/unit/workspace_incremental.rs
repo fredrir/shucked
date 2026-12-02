@@ -301,6 +301,31 @@ fn stale_and_cancelled_builds_do_not_replace_the_reusable_snapshot() {
     ));
 }
 
+#[test]
+fn host_refresh_answers_older_requests_without_caching_their_builds() {
+    let root = tempfile::tempdir().unwrap();
+    let main = root.path().join("main.sh");
+    std::fs::write(&main, "source missing.sh\n").unwrap();
+    let older = context(root.path());
+    let before = workspace_function_index(&older).unwrap();
+    older.cache.refresh();
+    let current = older.cache.current_epoch();
+    assert_ne!(current, older.epoch);
+    assert!(!older.is_abandoned());
+
+    let answered = workspace_function_index(&older).unwrap();
+    assert!(fresh_workspace_function_index(&older).is_some());
+    assert!(older.cache.get(current).is_none());
+    assert!(Arc::ptr_eq(
+        &file(&before, &main).analysis,
+        &file(&answered, &main).analysis
+    ));
+
+    older.cache.invalidate();
+    assert!(older.is_abandoned());
+    assert!(workspace_function_index(&older).is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn symlink_retargeting_refreshes_edges_even_when_helper_contents_match() {

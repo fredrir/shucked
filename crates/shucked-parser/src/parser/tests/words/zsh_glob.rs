@@ -815,9 +815,6 @@ fn test_non_zsh_dialects_do_not_special_case_trailing_glob_qualifiers() {
         "*(N)",
         "**/*(.om[1,3])",
         "foo*(^-)",
-        "(#i)*.jpg",
-        "(#b)(*)",
-        "*.log(#qN)",
         "**/*(#q.om[1,3])",
     ] {
         let source = format!("print {syntax}\n");
@@ -844,6 +841,19 @@ fn test_non_zsh_dialects_do_not_special_case_trailing_glob_qualifiers() {
                 "unexpected zsh-qualified glob node for {syntax:?} in {dialect:?}",
             );
         }
+    }
+
+    for syntax in ["(#i)*.jpg", "(#b)(*)", "*.log(#qN)", "a[1](N)", "\"$f\"(N)"] {
+        let source = format!("print {syntax}\n");
+        assert!(
+            Parser::with_dialect(&source, ShellDialect::Bash)
+                .parse()
+                .is_err(),
+            "{syntax:?}"
+        );
+        Parser::with_dialect(&source, ShellDialect::Zsh)
+            .parse()
+            .unwrap();
     }
 }
 
@@ -980,6 +990,96 @@ fn test_zsh_numeric_glob_range_example_parses() {
     Parser::with_dialect("ls <1-100>.txt\n", ShellDialect::Zsh)
         .parse()
         .unwrap();
+}
+
+#[test]
+fn test_zsh_numeric_glob_ranges_stay_inside_words() {
+    let source =
+        "print $^d/<->.(h|m)(N:t) <-> x<1-10>y <5-> <-9> 2<1-3> \"a\"<-> {a,b}<1-2> && next\n";
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    let binary = expect_binary(&output.file.body[0]);
+    let command = expect_simple(&binary.left);
+
+    assert!(binary.left.redirects.is_empty());
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|arg| arg.span.slice(source))
+            .collect::<Vec<_>>(),
+        [
+            "$^d/<->.(h|m)(N:t)",
+            "<->",
+            "x<1-10>y",
+            "<5->",
+            "<-9>",
+            "2<1-3>",
+            "\"a\"<->",
+            "{a,b}<1-2>",
+        ]
+    );
+    assert_eq!(
+        expect_zsh_qualified_glob(&command.args[2])
+            .span
+            .slice(source),
+        "x<1-10>y"
+    );
+    assert_eq!(expect_simple(&binary.right).name.render(source), "next");
+}
+
+#[test]
+fn test_zsh_numeric_glob_range_takes_trailing_qualifier() {
+    let source = "print <->(N) x(#i)a<1-2>b\n";
+    let output = parse_zsh_with_options(source, |options| {
+        options.extended_glob = OptionValue::On;
+    });
+    let command = expect_simple(&output.file.body[0]);
+    let glob = expect_zsh_qualified_glob(&command.args[0]);
+    let qualifiers = expect_zsh_glob_qualifiers(glob);
+    let [segment] = glob.segments.as_slice() else {
+        panic!("expected a single pattern segment");
+    };
+
+    assert_eq!(
+        expect_zsh_glob_pattern_segment(segment).render_syntax(source),
+        "<->"
+    );
+    assert_eq!(qualifiers.span.slice(source), "(N)");
+    assert_eq!(
+        expect_zsh_qualified_glob(&command.args[1])
+            .span
+            .slice(source),
+        "x(#i)a<1-2>b"
+    );
+}
+
+#[test]
+fn test_angle_brackets_without_numeric_range_shape_stay_redirects() {
+    let input_and_output = [RedirectKind::Input, RedirectKind::Output].as_slice();
+    for (source, dialect, expected) in [
+        ("cat < in > out\n", ShellDialect::Zsh, input_and_output),
+        ("cat <a-b>out\n", ShellDialect::Zsh, input_and_output),
+        (
+            "cat \\<1-2>out\n",
+            ShellDialect::Zsh,
+            &[RedirectKind::Output],
+        ),
+        ("cat <1-2>out\n", ShellDialect::Bash, input_and_output),
+    ] {
+        let output = Parser::with_dialect(source, dialect).parse().unwrap();
+        let stmt = &output.file.body[0];
+
+        assert_eq!(
+            stmt.redirects
+                .iter()
+                .map(|redirect| redirect.kind)
+                .collect::<Vec<_>>(),
+            expected,
+            "{source:?}"
+        );
+    }
 }
 
 #[test]
@@ -1247,4 +1347,79 @@ fn test_parse_zsh_arithmetic_shell_word_with_short_length_subscript_pattern() {
     Parser::with_dialect(source, ShellDialect::Zsh)
         .parse()
         .unwrap();
+}
+
+#[test]
+fn test_zsh_glob_group_words_in_argument_position_stay_whole() {
+    let source = "_arguments (--no-x)'--x[y]' (a|b)c x(a| b) ((a|b)) foo/bar(N) end\n";
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    assert_eq!(output.file.body.len(), 1);
+    let command = expect_simple(&output.file.body[0]);
+    assert_eq!(command.name.span.slice(source), "_arguments");
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|arg| arg.span.slice(source))
+            .collect::<Vec<_>>(),
+        vec![
+            "(--no-x)'--x[y]'",
+            "(a|b)c",
+            "x(a| b)",
+            "((a|b))",
+            "foo/bar(N)",
+            "end"
+        ]
+    );
+}
+
+#[test]
+fn test_zsh_leading_glob_group_after_redirect_and_in_command_position() {
+    let source = "print >/dev/null (a|b) x\nprint > (c|d) y\n(a|b)\n";
+    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    assert_eq!(output.file.body.len(), 3);
+    let command = expect_simple(&output.file.body[0]);
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|arg| arg.span.slice(source))
+            .collect::<Vec<_>>(),
+        vec!["(a|b)", "x"]
+    );
+
+    let command = expect_simple(&output.file.body[1]);
+    assert_eq!(command.args[0].span.slice(source), "y");
+    assert_eq!(
+        redirect_word_target(&output.file.body[1].redirects[0])
+            .span
+            .slice(source),
+        "(c|d)"
+    );
+
+    let (compound, _) = expect_compound(&output.file.body[2]);
+    assert!(matches!(compound, AstCompoundCommand::Subshell(_)));
+}
+
+#[test]
+fn test_leading_glob_group_argument_is_zsh_only() {
+    let source = "echo (a|b)c\n";
+    let sh_glob = Parser::with_profile(
+        source,
+        zsh_profile_with_options(|options| options.sh_glob = OptionValue::On),
+    )
+    .parse();
+    let bash = Parser::with_dialect(source, ShellDialect::Bash).parse();
+
+    for output in [sh_glob, bash] {
+        let keeps_group_word = output.file.body.iter().any(|stmt| {
+            matches!(&stmt.command, AstCommand::Simple(command)
+                if command.args.iter().any(|arg| arg.span.slice(source) == "(a|b)c"))
+        });
+        assert!(!keeps_group_word);
+    }
 }

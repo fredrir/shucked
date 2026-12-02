@@ -111,7 +111,10 @@ impl<'a, 'idx, 'observer> SemanticModelBuilder<'a, 'idx, 'observer> {
                 let effects = recorded_command_zsh_effects(command, self.source);
                 flow_after_zsh_effects(flow, &effects)
             }
-            Command::Compound(CompoundCommand::BraceGroup(commands)) => {
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+                body: commands,
+                ..
+            })) => {
                 let after_block = self.flow_after_stmt_seq(
                     commands,
                     FlowState {
@@ -165,7 +168,7 @@ impl<'a, 'idx, 'observer> SemanticModelBuilder<'a, 'idx, 'observer> {
     }
 
     pub(super) fn visit_stmt(&mut self, stmt: &'a Stmt, flow: FlowState) -> CommandId {
-        let span = semantic_statement_span(stmt);
+        let span = stmt.span;
         let scope = self.current_scope();
         let context = Self::flow_context(flow);
         self.flow_contexts.push((span, context));
@@ -266,8 +269,14 @@ impl<'a, 'idx, 'observer> SemanticModelBuilder<'a, 'idx, 'observer> {
         let command_words = std::iter::once(&command.name)
             .chain(command.args.iter())
             .collect::<Vec<_>>();
-        let normalized = normalize_command_words_owned(command_words, self.source)
-            .expect("simple commands always have a name");
+        let command_dialect = if self.shell_profile.dialect == ShellDialect::Zsh {
+            CommandDialect::Zsh
+        } else {
+            CommandDialect::Common
+        };
+        let normalized =
+            normalize_command_words_owned_in(command_words, self.source, command_dialect)
+                .expect("simple commands always have a name");
         if !flow.in_subshell
             && let Some(collector) = self.file_entry_contract_collector.as_deref_mut()
         {
@@ -706,17 +715,21 @@ impl<'a, 'idx, 'observer> SemanticModelBuilder<'a, 'idx, 'observer> {
             CompoundCommand::Foreach(command) => {
                 let nested_regions =
                     self.visit_words(&command.words, WordVisitKind::Expansion, flow);
-                self.add_binding(
-                    &command.variable,
-                    BindingKind::LoopVariable,
-                    self.current_scope(),
-                    command.variable_span,
-                    BindingOrigin::LoopVariable {
-                        definition_span: command.variable_span,
-                        items: loop_binding_origin_for_words(Some(&command.words)),
-                    },
-                    BindingAttributes::empty(),
-                );
+                for target in &command.targets {
+                    if let Some(name) = &target.name {
+                        self.add_binding(
+                            name,
+                            BindingKind::LoopVariable,
+                            self.current_scope(),
+                            target.span,
+                            BindingOrigin::LoopVariable {
+                                definition_span: target.span,
+                                items: loop_binding_origin_for_words(Some(&command.words)),
+                            },
+                            BindingAttributes::empty(),
+                        );
+                    }
+                }
 
                 let body = self.visit_stmt_seq(
                     &command.body,
@@ -868,7 +881,7 @@ impl<'a, 'idx, 'observer> SemanticModelBuilder<'a, 'idx, 'observer> {
                     RecordedCommandKind::Select { body },
                 )
             }
-            CompoundCommand::Subshell(commands) => {
+            CompoundCommand::Subshell(SubshellCommand { body: commands, .. }) => {
                 let scope = self.push_scope(
                     ScopeKind::Subshell,
                     self.current_scope(),
@@ -890,7 +903,7 @@ impl<'a, 'idx, 'observer> SemanticModelBuilder<'a, 'idx, 'observer> {
                     RecordedCommandKind::Subshell { body },
                 )
             }
-            CompoundCommand::BraceGroup(commands) => {
+            CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => {
                 let body = self.visit_stmt_seq(
                     commands,
                     FlowState {

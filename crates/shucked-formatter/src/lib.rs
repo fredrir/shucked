@@ -14,6 +14,7 @@ mod command;
 mod comments;
 mod context;
 mod facts;
+mod keyword_separators;
 #[allow(missing_docs)]
 mod options;
 #[allow(missing_docs)]
@@ -204,6 +205,7 @@ fn render_file<M: RenderMode>(
     mut file: File,
     resolved: &ResolvedShellFormatOptions,
 ) -> Result<M::Output> {
+    keyword_separators::drop_keyword_closed_separators(&mut file);
     if resolved.simplify() || resolved.minify() {
         simplify::simplify_file(&mut file, source);
     }

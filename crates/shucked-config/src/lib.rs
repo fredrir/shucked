@@ -1687,7 +1687,7 @@ pub fn load_project_config(
 /// `--config` file, and a discovered project config all bypass the global
 /// location entirely, so a broken user-level config directory must not affect
 /// those modes.
-fn load_project_config_with_global(
+pub fn load_project_config_with_global(
     project_root: &Path,
     config_arguments: &ConfigArguments,
     global_config: impl FnOnce() -> io::Result<Option<PathBuf>>,

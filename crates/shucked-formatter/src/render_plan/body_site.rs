@@ -94,7 +94,8 @@ impl<'a> CompoundBodySite<'a> {
         cached_close_span: Option<Span>,
     ) -> Self {
         match command.syntax {
-            ForeachSyntax::InDoDone { done_span, .. } => Self::do_done(
+            ForeachSyntax::InDoDone { done_span, .. }
+            | ForeachSyntax::ParenDoDone { done_span, .. } => Self::do_done(
                 &command.body,
                 command.span,
                 Some(done_span),
@@ -103,7 +104,13 @@ impl<'a> CompoundBodySite<'a> {
             ),
             ForeachSyntax::ParenBrace {
                 right_brace_span, ..
+            }
+            | ForeachSyntax::InBrace {
+                right_brace_span, ..
             } => Self::brace(&command.body, command.span, right_brace_span, source_map),
+            ForeachSyntax::ParenEnd { end_span, .. } | ForeachSyntax::InEnd { end_span, .. } => {
+                Self::end_keyword(&command.body, command.span, end_span, source_map)
+            }
         }
     }
 
@@ -163,7 +170,7 @@ impl<'a> CompoundBodySite<'a> {
         Self::do_done(
             &command.body,
             command.span,
-            Some(command.done_span),
+            command.done_span,
             source_map,
             cached_close_span,
         )
@@ -215,6 +222,7 @@ impl<'a> CompoundBodySite<'a> {
         let open = match command.syntax {
             IfSyntax::ThenFi { .. } => CompoundBodyOpen::Keyword("then"),
             IfSyntax::Brace { .. } => CompoundBodyOpen::Group('{'),
+            IfSyntax::Mixed { .. } => CompoundBodyOpen::Direct,
         };
         Self::branch(body, command.span, upper_bound, open)
     }
@@ -227,6 +235,7 @@ impl<'a> CompoundBodySite<'a> {
         let open = match command.syntax {
             IfSyntax::ThenFi { .. } => CompoundBodyOpen::Keyword("else"),
             IfSyntax::Brace { .. } => CompoundBodyOpen::Group('{'),
+            IfSyntax::Mixed { .. } => CompoundBodyOpen::Direct,
         };
         Self::branch(body, command.span, upper_bound, open)
     }
@@ -327,6 +336,26 @@ impl<'a> CompoundBodySite<'a> {
             bounds: CompoundBodyBounds::shared(upper_bound),
             open: CompoundBodyOpen::Keyword("do"),
             close_span,
+        }
+    }
+
+    fn end_keyword(
+        body: &'a StmtSeq,
+        enclosing_span: Span,
+        end_span: Span,
+        source_map: &crate::comments::SourceMap<'_>,
+    ) -> Self {
+        let close_span = source_map
+            .close_delimiter_span(enclosing_span, CloseDelimiterKind::End)
+            .unwrap_or_else(|| {
+                normalized_close_keyword_span(source_map.source(), source_map, end_span, "end")
+            });
+        Self {
+            body,
+            enclosing_span,
+            bounds: CompoundBodyBounds::shared(close_span.start.offset()),
+            open: CompoundBodyOpen::Direct,
+            close_span: Some(close_span),
         }
     }
 

@@ -3,14 +3,10 @@ use super::super::*;
 impl<'a> Parser<'a> {
     pub(in crate::parser) fn current_zsh_glob_word_from_source(&mut self) -> Option<Word> {
         let kind = self.current_token_kind?;
-        if !matches!(kind, TokenKind::LeftParen | TokenKind::Word) {
-            return None;
-        }
-        // Non-zsh dialects only need this path to rescue `(#...)`-leading words
-        // from being misparsed as subshells. For Word-kind tokens the regular
-        // word-decode path already produces the right AST, so skip the byte
-        // walk entirely.
-        if kind == TokenKind::Word && !self.dialect.features().zsh_glob_qualifiers {
+        // Outside zsh `(#` is an unexpected `(` followed by a comment, as bash reads it.
+        if !matches!(kind, TokenKind::LeftParen | TokenKind::Word)
+            || !self.dialect.features().zsh_glob_qualifiers
+        {
             return None;
         }
 
@@ -30,6 +26,67 @@ impl<'a> Parser<'a> {
         }
 
         Some(self.parse_word_with_context(&text, span, start, true))
+    }
+
+    /// In zsh argument position a leading `(` starts a glob-group word, not a subshell.
+    pub(in crate::parser) fn relex_current_paren_as_zsh_glob_word(&mut self) -> bool {
+        let open_depth = match self.current_token_kind {
+            Some(TokenKind::LeftParen) => 1,
+            Some(TokenKind::DoubleLeftParen) => 2,
+            _ => return false,
+        };
+        if self.dialect != ShellDialect::Zsh || !self.lookahead_comes_from_lexer() {
+            return false;
+        }
+
+        let start = self.current_span.start;
+        let Some(token) = self
+            .lexer
+            .read_zsh_glob_group_word_after_open_paren(start, open_depth)
+        else {
+            return false;
+        };
+
+        self.discard_lookahead_from(start.offset());
+        self.set_current_spanned(token);
+        true
+    }
+
+    /// Restarts lexing at a boundary a source scan settled inside the current token.
+    pub(in crate::parser) fn relex_from_source_offset(&mut self, offset: usize) -> bool {
+        if !self.lookahead_comes_from_lexer()
+            || !self.lexer.rewind_from_cursor_to_source_offset(offset)
+        {
+            return false;
+        }
+
+        self.discard_lookahead_from(offset);
+        self.advance();
+        true
+    }
+
+    pub(in crate::parser) fn lookahead_comes_from_lexer(&self) -> bool {
+        self.synthetic_tokens.is_empty()
+            && self.alias_replays.is_empty()
+            && self
+                .current_token
+                .as_ref()
+                .is_some_and(|token| !token.flags.is_synthetic())
+            && self
+                .peeked_token
+                .as_ref()
+                .is_none_or(|token| !token.flags.is_synthetic())
+    }
+
+    pub(in crate::parser) fn discard_lookahead_from(&mut self, offset: usize) {
+        self.peeked_token = None;
+        while self
+            .comments
+            .last()
+            .is_some_and(|comment| usize::from(comment.range.start()) >= offset)
+        {
+            self.comments.pop();
+        }
     }
 
     pub(in crate::parser) fn source_word_contains_zsh_glob_control(&self, start: Position) -> bool {
@@ -56,7 +113,13 @@ impl<'a> Parser<'a> {
                 && brace_depth == 0
                 && matches!(ch, ' ' | '\t' | '\n' | ';' | '|' | '&' | '>' | '<' | ')')
             {
-                break;
+                let Some(range_len) = self.zsh_numeric_range_len_at(ch, cursor) else {
+                    break;
+                };
+                for _ in 0..range_len {
+                    prev_char = Some(Self::next_word_char_unwrap(&mut chars, &mut cursor));
+                }
+                continue;
             }
 
             let ch = Self::next_word_char_unwrap(&mut chars, &mut cursor);
@@ -88,6 +151,13 @@ impl<'a> Parser<'a> {
         false
     }
 
+    fn zsh_numeric_range_len_at(&self, ch: char, cursor: Position) -> Option<usize> {
+        if ch != '<' || self.dialect != ShellDialect::Zsh {
+            return None;
+        }
+        lexer::zsh_numeric_range_prefix_len(self.input.get(cursor.offset()..)?)
+    }
+
     pub(in crate::parser) fn scan_source_word(
         &self,
         start: Position,
@@ -115,7 +185,13 @@ impl<'a> Parser<'a> {
                 && brace_depth == 0
                 && matches!(ch, ' ' | '\t' | '\n' | ';' | '|' | '&' | '>' | '<' | ')')
             {
-                break;
+                let Some(range_len) = self.zsh_numeric_range_len_at(ch, cursor) else {
+                    break;
+                };
+                for _ in 0..range_len {
+                    text.push(Self::next_word_char_unwrap(&mut chars, &mut cursor));
+                }
+                continue;
             }
 
             let ch = Self::next_word_char_unwrap(&mut chars, &mut cursor);

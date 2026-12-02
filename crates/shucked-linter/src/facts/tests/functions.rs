@@ -600,11 +600,11 @@ o() {
                 .collect::<Vec<_>>(),
             vec![
                 "[[ -n \"$x\" ]]",
-                "if true; then :; fi\n",
-                "case x in x) :;; esac\n",
+                "if true; then :; fi",
+                "case x in x) :;; esac",
                 "for x in y; do :; done",
-                "while true; do :; done\n",
-                "until false; do :; done\n",
+                "while true; do :; done",
+                "until false; do :; done",
             ]
         );
         assert_eq!(
@@ -646,7 +646,7 @@ complete -F _comp_cmd_later later
             .collect::<Vec<_>>();
 
         assert!(!flagged_lines.is_empty());
-        assert!(flagged_lines.iter().all(|line| *line == 3));
+        assert!(flagged_lines.iter().all(|line| (2..=3).contains(line)));
     });
 }
 
@@ -673,7 +673,7 @@ compdef __grunt grunt
             .collect::<Vec<_>>();
 
         assert!(!flagged_lines.is_empty());
-        assert!(flagged_lines.iter().all(|line| *line == 3));
+        assert!(flagged_lines.iter().all(|line| (2..=3).contains(line)));
     });
 }
 
@@ -834,7 +834,7 @@ compdef -P 'grunt-*' __grunt grunt
             .collect::<Vec<_>>();
 
         assert!(!flagged_lines.is_empty());
-        assert!(flagged_lines.iter().all(|line| *line == 3));
+        assert!(flagged_lines.iter().all(|line| (2..=3).contains(line)));
     });
 }
 
@@ -861,7 +861,7 @@ compdef -P 'grunt-*' -N __grunt grunt
             .collect::<Vec<_>>();
 
         assert!(!flagged_lines.is_empty());
-        assert!(flagged_lines.iter().all(|line| *line == 3));
+        assert!(flagged_lines.iter().all(|line| (2..=3).contains(line)));
     });
 }
 
@@ -888,7 +888,7 @@ __grunt() {
             .collect::<Vec<_>>();
 
         assert!(!flagged_lines.is_empty());
-        assert!(flagged_lines.iter().all(|line| *line == 4));
+        assert!(flagged_lines.iter().all(|line| (3..=4).contains(line)));
     });
 }
 

@@ -46,7 +46,7 @@ fn test_posix_function_allows_subshell_body() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::Subshell(body) = compound else {
+    let AstCompoundCommand::Subshell(SubshellCommand { body, .. }) = compound else {
         panic!("expected subshell function body");
     };
     assert!(!function.uses_function_keyword());
@@ -157,7 +157,7 @@ fn test_zsh_posix_function_allows_empty_compact_brace_body() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -175,7 +175,7 @@ fn test_zsh_posix_function_allows_compact_same_line_brace_body() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -196,7 +196,7 @@ fn test_zsh_posix_function_allows_compact_brace_body_without_space_after_left_br
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -354,7 +354,7 @@ fn test_zsh_function_keyword_allows_line_continued_multi_name_brace_body() {
     );
 
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -423,7 +423,7 @@ fn test_zsh_function_keyword_preserves_multi_name_backslash_newline_brace_body()
     );
 
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -451,7 +451,7 @@ fn test_zsh_function_keyword_preserves_multi_name_compact_empty_brace_body() {
     );
 
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -478,7 +478,7 @@ fn test_zsh_function_keyword_allows_nameless_anonymous_function_command() {
     );
 
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group anonymous function body");
     };
     assert!(redirects.is_empty());
@@ -498,7 +498,7 @@ fn test_zsh_function_keyword_allows_multiline_nameless_anonymous_function_comman
     assert!(function.args.is_empty());
 
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group anonymous function body");
     };
     assert!(redirects.is_empty());
@@ -544,6 +544,41 @@ fn test_zsh_paren_anonymous_function_command_keeps_invocation_args() {
 }
 
 #[test]
+fn test_zsh_anonymous_function_args_accept_substitutions_groups_and_redirects() {
+    let input = concat!(
+        "() { a } =(<<<\"$b\") <(echo) >(cat) (x|y)z\n",
+        "function { a } =(echo hi) x >/dev/null y\n",
+    );
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    assert_eq!(script.body.len(), 2);
+
+    let paren_function = expect_anonymous_function(&script.body[0]);
+    assert_eq!(
+        paren_function
+            .args
+            .iter()
+            .map(|arg| arg.span.slice(input))
+            .collect::<Vec<_>>(),
+        vec!["=(<<<\"$b\")", "<(echo)", ">(cat)", "(x|y)z"]
+    );
+
+    let keyword_function = expect_anonymous_function(&script.body[1]);
+    assert!(keyword_function.uses_function_keyword());
+    assert_eq!(
+        keyword_function
+            .args
+            .iter()
+            .map(|arg| arg.span.slice(input))
+            .collect::<Vec<_>>(),
+        vec!["=(echo hi)", "x", "y"]
+    );
+    assert_eq!(script.body[1].redirects.len(), 1);
+}
+
+#[test]
 fn test_zsh_top_level_anonymous_function_can_wrap_compact_helper_functions() {
     let input = "() {\n  local _sublime_linux_paths\n  _sublime_linux_paths=(\"$HOME/bin/sublime_merge\")\n  for _sublime_merge_path in $_sublime_linux_paths; do\n    if [[ -a $_sublime_merge_path ]]; then\n      sm_run() { $_sublime_merge_path \"$@\" >/dev/null 2>&1 &| }\n      ssm_run_sudo() {sudo $_sublime_merge_path \"$@\" >/dev/null 2>&1}\n      alias ssm=ssm_run_sudo\n      alias sm=sm_run\n      break\n    fi\n  done\n}\n";
     let script = Parser::with_dialect(input, ShellDialect::Zsh)
@@ -556,7 +591,7 @@ fn test_zsh_top_level_anonymous_function_can_wrap_compact_helper_functions() {
     assert!(function.args.is_empty());
 
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group anonymous function body");
     };
     assert!(redirects.is_empty());
@@ -642,7 +677,7 @@ fn test_zsh_function_keyword_preserves_multi_name_header_with_local_assignment_b
     );
 
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -772,7 +807,7 @@ subcommand()
 
     let function = expect_function(&parsed.file.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -830,7 +865,7 @@ fn test_parse_zsh_compact_helper_cluster_with_empty_middle_function() {
     assert_eq!(script.body.len(), 3);
     let middle = expect_function(&script.body[1]);
     let (compound, redirects) = expect_compound(middle.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group compact function body");
     };
     assert!(redirects.is_empty());
@@ -933,7 +968,7 @@ fn test_parse_zsh_nested_empty_compact_quit_override_in_function() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
     assert!(redirects.is_empty());
@@ -944,7 +979,10 @@ fn test_parse_zsh_nested_empty_compact_quit_override_in_function() {
         .expect("expected nested quit override");
     let nested = expect_function(nested_stmt);
     let (nested_compound, nested_redirects) = expect_compound(nested.body.as_ref());
-    let AstCompoundCommand::BraceGroup(nested_body) = nested_compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand {
+        body: nested_body, ..
+    }) = nested_compound
+    else {
         panic!("expected compact nested brace-group body");
     };
     assert!(nested_redirects.is_empty());
@@ -1016,7 +1054,11 @@ fn test_parse_zsh_anonymous_eval_callback_inside_worker_loop_with_always_followt
     assert!(callback.args.is_empty());
 
     let (callback_compound, callback_redirects) = expect_compound(callback.body.as_ref());
-    let AstCompoundCommand::BraceGroup(callback_body) = callback_compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand {
+        body: callback_body,
+        ..
+    }) = callback_compound
+    else {
         panic!("expected brace-group callback body");
     };
     assert!(callback_redirects.is_empty());
@@ -1155,7 +1197,7 @@ fn test_nested_dynamic_function_leaves_following_command_and_outer_brace_visible
 
     let function = expect_function(&output.body[0]);
     let (compound, _) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 

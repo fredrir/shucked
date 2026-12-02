@@ -412,7 +412,8 @@ fn conditional_expression_ends_with_parenthesized_group(
             ConditionalExpr::Word(_)
             | ConditionalExpr::Pattern(_)
             | ConditionalExpr::Regex(_)
-            | ConditionalExpr::VarRef(_) => return false,
+            | ConditionalExpr::VarRef(_)
+            | ConditionalExpr::Module(_) => return false,
         }
     }
 }
@@ -1156,7 +1157,9 @@ pub(crate) fn single_test_subshell_span<'a>(
     };
 
     let condition_fact = command_relationships.child_or_lookup_fact(fact.id(), stmt)?;
-    let Command::Compound(CompoundCommand::Subshell(body)) = condition_fact.command() else {
+    let Command::Compound(CompoundCommand::Subshell(SubshellCommand { body, .. })) =
+        condition_fact.command()
+    else {
         return None;
     };
 
@@ -1218,7 +1221,8 @@ pub(crate) fn subshell_test_group_span<'a>(
     command_relationships: CommandRelationshipContext<'_, 'a>,
     locator: Locator<'_>,
 ) -> Option<Span> {
-    let Command::Compound(CompoundCommand::Subshell(body)) = fact.command() else {
+    let Command::Compound(CompoundCommand::Subshell(SubshellCommand { body, .. })) = fact.command()
+    else {
         return None;
     };
 
@@ -1269,14 +1273,14 @@ pub(crate) fn subshell_command_analysis<'a>(
             }
             None
         }
-        Command::Compound(CompoundCommand::BraceGroup(body)) => {
+        Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })) => {
             let inner = subshell_body_analysis(body, fact.id(), command_relationships)?;
             Some(GroupedTestAnalysis {
                 test_count: inner.test_count,
                 has_grouping: true,
             })
         }
-        Command::Compound(CompoundCommand::Subshell(body)) => {
+        Command::Compound(CompoundCommand::Subshell(SubshellCommand { body, .. })) => {
             let inner = subshell_body_analysis(body, fact.id(), command_relationships)?;
             Some(GroupedTestAnalysis {
                 test_count: inner.test_count,

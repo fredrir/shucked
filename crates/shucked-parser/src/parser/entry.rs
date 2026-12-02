@@ -131,17 +131,19 @@ impl<'a> Parser<'a> {
             max_fuel,
             source_text_pattern_depth: 0,
             comments,
-            aliases: HashMap::new(),
+            aliases: Arc::default(),
             expand_aliases: false,
             preserve_alias_words: false,
             expand_next_word: false,
             brace_group_depth: 0,
             brace_body_stack: Vec::new(),
+            deferred_diagnostics: std::cell::RefCell::default(),
             syntax_facts: SyntaxFacts::default(),
             dialect: shell_profile.dialect,
             shell_profile,
             zsh_timeline,
             brace_scan_chars: std::cell::RefCell::new(Vec::new()),
+            brace_operand_single_quotes_literal: false,
             #[cfg(feature = "benchmarking")]
             benchmark_counters: benchmark_counters_enabled.then(ParserBenchmarkCounters::default),
         }
@@ -204,7 +206,7 @@ impl<'a> Parser<'a> {
         max_depth: usize,
         max_fuel: usize,
         dialect: ShellDialect,
-    ) -> Word {
+    ) -> (Word, Vec<ParseDiagnostic>) {
         let mut parser = Parser::with_limits_and_profile(
             input,
             max_depth,
@@ -212,12 +214,13 @@ impl<'a> Parser<'a> {
             ShellProfile::native(dialect),
         );
         let start = Position::new();
-        parser.parse_word_with_context(
+        let word = parser.parse_word_with_context(
             input,
             Span::from_positions(start, start.advanced_by(input)),
             start,
             true,
-        )
+        );
+        (word, parser.deferred_diagnostics.into_inner())
     }
 
     /// Parse a fragment against the original source span so part offsets stay
@@ -232,6 +235,7 @@ impl<'a> Parser<'a> {
             DEFAULT_MAX_PARSER_OPERATIONS,
             ShellProfile::native(ShellDialect::Bash),
         )
+        .0
     }
 
     pub(super) fn parse_word_fragment_with_limits(
@@ -241,7 +245,7 @@ impl<'a> Parser<'a> {
         max_depth: usize,
         max_fuel: usize,
         shell_profile: ShellProfile,
-    ) -> Word {
+    ) -> (Word, Vec<ParseDiagnostic>) {
         let mut parser = Parser::with_limits_and_profile(text, max_depth, max_fuel, shell_profile);
         let source_backed = span.end.offset() <= source.len() && span.slice(source) == text;
         let start = Position::new();
@@ -252,6 +256,8 @@ impl<'a> Parser<'a> {
         }
         Self::rebase_word(&mut word, span.start);
         word.span = span;
-        word
+        let diagnostics =
+            Self::rebased_diagnostics(parser.deferred_diagnostics.get_mut(), span.start).collect();
+        (word, diagnostics)
     }
 }

@@ -429,7 +429,8 @@ pub(crate) fn c107_conditional_expr_status_span(
         ConditionalExpr::Word(_)
         | ConditionalExpr::Pattern(_)
         | ConditionalExpr::Regex(_)
-        | ConditionalExpr::VarRef(_) => None,
+        | ConditionalExpr::VarRef(_)
+        | ConditionalExpr::Module(_) => None,
     }
 }
 
@@ -455,7 +456,7 @@ pub(crate) fn c107_conditional_operand_status_span(expression: &ConditionalExpr)
         ConditionalExpr::Unary(expression) => {
             c107_conditional_operand_status_span(&expression.expr)
         }
-        ConditionalExpr::Binary(_) => None,
+        ConditionalExpr::Binary(_) | ConditionalExpr::Module(_) => None,
     }
 }
 
@@ -474,7 +475,9 @@ pub(crate) fn c107_conditional_expr_is_zero_literal(
         ConditionalExpr::Unary(expression) => {
             c107_conditional_expr_is_zero_literal(&expression.expr, source)
         }
-        ConditionalExpr::VarRef(_) | ConditionalExpr::Binary(_) => false,
+        ConditionalExpr::VarRef(_) | ConditionalExpr::Binary(_) | ConditionalExpr::Module(_) => {
+            false
+        }
     }
 }
 
@@ -643,8 +646,10 @@ pub(crate) fn collect_condition_status_capture_from_sequence(
             continue;
         }
 
-        let Command::Compound(CompoundCommand::Subshell(body) | CompoundCommand::BraceGroup(body)) =
-            &stmt.command
+        let Command::Compound(
+            CompoundCommand::Subshell(SubshellCommand { body, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }),
+        ) = &stmt.command
         else {
             continue;
         };
@@ -681,7 +686,8 @@ pub(crate) fn collect_condition_status_capture_from_direct_body_sequences(
             CompoundCommand::Select(command) => {
                 collect_condition_status_capture_from_sequence(&command.body, source, spans);
             }
-            CompoundCommand::BraceGroup(body) | CompoundCommand::Subshell(body) => {
+            CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })
+            | CompoundCommand::Subshell(SubshellCommand { body, .. }) => {
                 collect_condition_status_capture_from_sequence(body, source, spans);
             }
             CompoundCommand::Time(_) => {}
@@ -890,7 +896,10 @@ pub(crate) fn collect_redundant_return_status_spans_in_function_body(
     source: &str,
     spans: &mut Vec<Span>,
 ) {
-    let Command::Compound(CompoundCommand::BraceGroup(commands)) = &body.command else {
+    let Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+        body: commands, ..
+    })) = &body.command
+    else {
         return;
     };
     let Some((tail, head)) = commands.as_slice().split_last() else {
@@ -924,7 +933,7 @@ fn redundant_return_status_span(stmt: &Stmt, source: &str) -> Option<Span> {
                 .code
                 .as_ref()
                 .is_some_and(word_is_unquoted_standalone_status_capture)
-                .then(|| redundant_return_status_delete_span(stmt, command.span, source))
+                .then(|| statement_deletion_span(stmt, command.span, source))
         }
         Command::Simple(command) => {
             if !command.assignments.is_empty() || command.args.len() != 1 {
@@ -932,7 +941,7 @@ fn redundant_return_status_span(stmt: &Stmt, source: &str) -> Option<Span> {
             }
             (static_word_text(&command.name, source).as_deref() == Some("return")
                 && word_is_unquoted_standalone_status_capture(&command.args[0]))
-            .then(|| redundant_return_status_delete_span(stmt, command.span, source))
+            .then(|| statement_deletion_span(stmt, command.span, source))
         }
         Command::Builtin(_)
         | Command::Decl(_)
@@ -941,54 +950,6 @@ fn redundant_return_status_span(stmt: &Stmt, source: &str) -> Option<Span> {
         | Command::Function(_)
         | Command::AnonymousFunction(_) => None,
     }
-}
-
-fn redundant_return_status_delete_span(stmt: &Stmt, command_span: Span, source: &str) -> Span {
-    let command_end = if matches!(stmt.terminator, Some(StmtTerminator::Semicolon)) {
-        stmt.terminator_span
-            .map_or(command_span.end, |span| span.end)
-    } else {
-        command_span.end
-    };
-    let line_start = source[..command_span.start.offset()]
-        .rfind('\n')
-        .map_or(0, |offset| offset + 1);
-    let delete_start = if source[line_start..command_span.start.offset()]
-        .bytes()
-        .all(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        line_start
-    } else {
-        command_span.start.offset()
-    };
-
-    let line_end = source[command_end.offset()..]
-        .find('\n')
-        .map_or(source.len(), |offset| command_end.offset() + offset);
-    let suffix = &source[command_end.offset()..line_end];
-    let delete_end = if delete_start < command_span.start.offset()
-        && suffix.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        line_end.saturating_add((line_end < source.len()) as usize)
-    } else {
-        command_end.offset()
-    };
-
-    let delete_start_position = Position::at(
-        command_span.start.line(),
-        command_span
-            .start
-            .column()
-            .saturating_sub(command_span.start.offset() - delete_start),
-        delete_start,
-    );
-    let delete_end_position = if delete_end == command_end.offset() {
-        command_end
-    } else {
-        command_end.advanced_by(&source[command_end.offset()..delete_end])
-    };
-
-    Span::from_positions(delete_start_position, delete_end_position)
 }
 
 fn stmt_status_can_be_propagated_by_function(stmt: &Stmt) -> bool {
@@ -1063,7 +1024,8 @@ pub(crate) fn collect_precise_function_return_guard_suppressions_from_direct_bod
                     in_function_like_body,
                 );
             }
-            CompoundCommand::BraceGroup(body) | CompoundCommand::Subshell(body) => {
+            CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })
+            | CompoundCommand::Subshell(SubshellCommand { body, .. }) => {
                 collect_precise_function_return_guard_suppressions_in_seq(
                     body,
                     source,
@@ -1511,7 +1473,8 @@ pub(crate) fn collect_unquoted_standalone_status_parameter_spans_in_command(
                     );
                 }
             }
-            CompoundCommand::BraceGroup(body) | CompoundCommand::Subshell(body) => {
+            CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })
+            | CompoundCommand::Subshell(SubshellCommand { body, .. }) => {
                 if let Some(first_stmt) = body.first() {
                     collect_unquoted_standalone_status_parameter_spans_in_stmt(
                         first_stmt, source, spans,
@@ -1673,7 +1636,8 @@ pub(crate) fn collect_status_parameter_spans_in_command(
                     }
                 }
             }
-            CompoundCommand::Subshell(body) | CompoundCommand::BraceGroup(body) => {
+            CompoundCommand::Subshell(SubshellCommand { body, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) => {
                 if let Some(first_stmt) = body.first() {
                     collect_status_parameter_spans_in_stmt(first_stmt, source, spans);
                 }
@@ -2064,6 +2028,11 @@ pub(crate) fn collect_status_parameter_spans_in_conditional_expr(
         ConditionalExpr::VarRef(reference) => {
             collect_status_parameter_spans_in_var_ref(reference, source, spans);
         }
+        ConditionalExpr::Module(expression) => {
+            for operand in &expression.operands {
+                collect_status_parameter_spans_in_word(operand, source, spans);
+            }
+        }
     }
 }
 
@@ -2207,7 +2176,8 @@ pub(crate) fn logical_operator_mask(expression: &ConditionalExpr) -> u8 {
         ConditionalExpr::Word(_)
         | ConditionalExpr::Pattern(_)
         | ConditionalExpr::Regex(_)
-        | ConditionalExpr::VarRef(_) => 0,
+        | ConditionalExpr::VarRef(_)
+        | ConditionalExpr::Module(_) => 0,
     }
 }
 
@@ -2240,7 +2210,8 @@ pub(crate) fn build_conditional_node<'a>(
         ConditionalExpr::Parenthesized(_)
         | ConditionalExpr::Pattern(_)
         | ConditionalExpr::Regex(_)
-        | ConditionalExpr::VarRef(_) => ConditionalNodeFact::Other(expression),
+        | ConditionalExpr::VarRef(_)
+        | ConditionalExpr::Module(_) => ConditionalNodeFact::Other(expression),
     }
 }
 
@@ -2255,7 +2226,8 @@ pub(crate) fn build_conditional_operand_fact<'a>(
         ConditionalExpr::Binary(_)
         | ConditionalExpr::Unary(_)
         | ConditionalExpr::Parenthesized(_)
-        | ConditionalExpr::VarRef(_) => None,
+        | ConditionalExpr::VarRef(_)
+        | ConditionalExpr::Module(_) => None,
     };
 
     ConditionalOperandFact {

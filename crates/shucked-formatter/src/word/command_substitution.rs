@@ -288,17 +288,9 @@ impl<'source, 'options> RawShellBlockFormatter<'source, 'options> {
     fn push_multiline_literal_line(&mut self, target: &mut String, line: &str) {
         match self.policy.multiline_literal_policy {
             RawShellBlockLiteralPolicy::NormalizeContinuations => {
+                // The line starts inside quotes, so its leading blanks are string content.
                 let line_continues = line_without_continuation_backslash(line).is_some();
-                if let Some(previous_indent) = self.continuation_indent.as_deref() {
-                    let stripped = line
-                        .strip_prefix(self.outer_indent)
-                        .unwrap_or_else(|| strip_one_indent_unit(line, self.options));
-                    let content = stripped.trim_start_matches([' ', '\t']);
-                    target.push_str(previous_indent);
-                    target.push_str(content);
-                } else {
-                    target.push_str(line);
-                }
+                target.push_str(line);
                 self.quote.scan_line(line);
                 self.continuation_indent = if line_continues {
                     if self.quote.in_multiline_literal() {
@@ -686,6 +678,10 @@ pub(super) fn render_command_substitution(
         }
         CommandSubstitutionLayout::InlineSourceIndented => {
             rendered.push_str("$(");
+            // `$((` would start arithmetic, so a body opening with a subshell keeps its blank.
+            if trimmed.starts_with('(') {
+                rendered.push(' ');
+            }
             push_source_indented_inline_command_substitution(rendered, trimmed, raw?, options);
             rendered.push(')');
         }
@@ -992,8 +988,10 @@ pub(super) fn indent_inline_pipeline_continuations(
             rendered.push('\n');
         }
         let mut rendered_line = String::new();
+        let line_starts_quoted = quote.in_multiline_literal();
         let used_continuation_indent = if let Some(indent) = continuation_indent.take()
             && !line.trim().is_empty()
+            && !line_starts_quoted
         {
             rendered_line.push_str(&indent);
             rendered_line.push_str(line.trim_start_matches([' ', '\t']));
@@ -1003,7 +1001,9 @@ pub(super) fn indent_inline_pipeline_continuations(
             false
         };
         let continues_pipeline_operand = previous_ends_pipeline || pipeline_comment_continuation;
-        if !used_continuation_indent
+        if line_starts_quoted {
+            rendered_line.push_str(line);
+        } else if !used_continuation_indent
             && continues_pipeline_operand
             && !line.is_empty()
             && !line.starts_with([' ', '\t'])
@@ -1033,7 +1033,8 @@ pub(super) fn indent_inline_pipeline_continuations(
         quote.scan_line(&rendered_line);
         previous_ends_pipeline = line_ends_with_raw_continuation_operator(&rendered_line);
         pipeline_comment_continuation = line_is_pipeline_comment;
-        continuation_indent = line_continues.then(|| {
+        // After a line that starts inside quotes there is no layout indent to follow, so the source indent stays.
+        continuation_indent = (line_continues && !line_starts_quoted).then(|| {
             let indent = line_leading_shell_indent(&rendered_line);
             if quote.in_multiline_literal() || used_continuation_indent {
                 indent.to_string()
@@ -1348,7 +1349,6 @@ pub(super) fn render_process_substitution(
     multiline: bool,
     raw: Option<&str>,
 ) -> Option<()> {
-    let source = context.source;
     let options = context.options;
     let has_heredoc = stmt_seq_has_heredoc(context.facts, body);
     let mut nested = String::new();
@@ -1384,8 +1384,12 @@ pub(super) fn render_process_substitution(
             push_source_indented_inline_command_substitution(rendered, trimmed, raw, options);
             rendered.push(')');
         } else {
-            let outer_levels =
-                source_indent_units_before_offset(source, span.start.offset(), options);
+            // Heredoc tails are written verbatim, so only they need the source indent; other writers add the output indent.
+            let outer_levels = if has_heredoc {
+                source_indent_units_before_offset(context.source, span.start.offset(), options)
+            } else {
+                0
+            };
             rendered.push(prefix);
             rendered.push_str("(\n");
             push_indented_rendered_block(rendered, trimmed, options, outer_levels + 1);
@@ -1440,7 +1444,13 @@ pub(super) fn push_source_indented_inline_command_substitution(
         .map(|indent| normalized_source_inline_indent(indent, options))
         .collect::<Vec<_>>();
     let fallback_indent = raw_indents.first().map(String::as_str).unwrap_or("");
+    let quoted_lines = rendered_lines_starting_inside_quotes(rendered);
     for (index, line) in rendered.lines().enumerate() {
+        if line_starts_inside_quotes(&quoted_lines, index) {
+            target.push('\n');
+            target.push_str(line);
+            continue;
+        }
         if index > 0 {
             target.push('\n');
             let indent = raw_indents
@@ -1518,18 +1528,22 @@ fn push_indented_rendered_block_with_literal_policy(
     let preserve_multiline_single_quoted_lines = preserve_multiline_single_quoted_lines
         && matches!(options.indent_style(), IndentStyle::Space);
     let prefix = options.indent_prefix(levels);
-    let normalized_literal_continuations =
-        normalize_literal_continuation_indent_for_block(rendered);
-    let rendered = normalized_literal_continuations
-        .as_deref()
-        .unwrap_or(rendered);
     let common_source_indent = common_rendered_block_indent(rendered, options);
+    let quoted_lines = rendered_lines_starting_inside_quotes(rendered);
 
     let mut active_heredoc: Option<CommandSubstitutionHeredocIndent> = None;
     let mut quote = QuoteState::default();
     for (index, line) in rendered.lines().enumerate() {
         if index > 0 {
             target.push('\n');
+        }
+        // Text after a newline inside quotes, `\`-newline included, is string content.
+        if line_starts_inside_quotes(&quoted_lines, index) {
+            target.push_str(line);
+            if preserve_multiline_single_quoted_lines {
+                quote.scan_line(line);
+            }
+            continue;
         }
 
         if let Some(heredoc) = active_heredoc.as_ref() {
@@ -1567,50 +1581,18 @@ fn push_indented_rendered_block_with_literal_policy(
     }
 }
 
-pub(super) fn normalize_literal_continuation_indent_for_block(rendered: &str) -> Option<String> {
-    if !rendered.contains('\n') {
-        return None;
-    }
-
-    let mut quote = QuoteState::default();
-    let mut continuation_indent: Option<String> = None;
-    let mut normalized = String::with_capacity(rendered.len());
-    let mut changed = false;
-
-    for (index, line) in rendered.split('\n').enumerate() {
-        if index > 0 {
-            normalized.push('\n');
-        }
-
-        let mut line = line.to_string();
-        if let Some(indent) = continuation_indent.take()
-            && !line.trim().is_empty()
-        {
-            let content = line.trim_start_matches([' ', '\t']);
-            if line_leading_shell_indent(&line) != indent {
-                line = format!("{indent}{content}");
-                changed = true;
-            }
-        }
-
-        let line_continues = line_without_continuation_backslash(&line).is_some();
-        quote.scan_line(&line);
-        continuation_indent = (line_continues && quote.in_multiline_literal())
-            .then(|| line_leading_shell_indent(&line).to_string());
-        normalized.push_str(&line);
-    }
-
-    changed.then_some(normalized)
-}
-
 pub(super) fn common_rendered_block_indent(
     rendered: &str,
     options: &ResolvedShellFormatOptions,
 ) -> String {
     let mut active_heredoc: Option<CommandSubstitutionHeredocIndent> = None;
     let mut common: Option<String> = None;
+    let quoted_lines = rendered_lines_starting_inside_quotes(rendered);
 
-    for line in rendered.lines() {
+    for (index, line) in rendered.lines().enumerate() {
+        if line_starts_inside_quotes(&quoted_lines, index) {
+            continue;
+        }
         if let Some(heredoc) = active_heredoc.as_ref() {
             if heredoc_line_closes_command_substitution_heredoc(line, heredoc) {
                 active_heredoc = None;
@@ -1688,4 +1670,12 @@ pub(super) fn line_needs_command_substitution_indent(
         IndentStyle::Tab => !line.starts_with(' '),
         IndentStyle::Space => true,
     }
+}
+
+fn line_starts_inside_quotes(quoted_lines: &[bool], index: usize) -> bool {
+    index
+        .checked_sub(1)
+        .and_then(|index| quoted_lines.get(index))
+        .copied()
+        .unwrap_or(false)
 }

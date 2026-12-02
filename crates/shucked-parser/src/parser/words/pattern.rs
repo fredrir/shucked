@@ -431,6 +431,7 @@ impl<'a> Parser<'a> {
         let mut bracket_depth = 1_i32;
         let mut in_single = false;
         let mut in_double = false;
+        let mut in_backtick = false;
         let mut escaped = false;
 
         while let Some(ch) = Self::next_word_char(&mut chars, &mut cursor) {
@@ -443,6 +444,8 @@ impl<'a> Parser<'a> {
 
             match ch {
                 '\\' if !in_single => escaped = true,
+                '`' if !in_single => in_backtick = !in_backtick,
+                _ if in_backtick => {}
                 '\'' if !in_double => in_single = !in_single,
                 '"' if !in_single => in_double = !in_double,
                 '[' if !in_single && !in_double => bracket_depth += 1,
@@ -473,11 +476,14 @@ impl<'a> Parser<'a> {
         let mut brace_depth = 0_i32;
         let mut in_single = false;
         let mut in_double = false;
+        let mut in_backtick = false;
         let mut escaped = false;
+        let mut prev_char = None;
 
         while let Some(&ch) = chars.peek() {
             if !in_single
                 && !in_double
+                && !in_backtick
                 && paren_depth == 0
                 && brace_depth == 0
                 && matches!(ch, ' ' | '\t' | '\n' | ';' | '|' | '&' | '>' | '<' | ')')
@@ -490,28 +496,35 @@ impl<'a> Parser<'a> {
 
             if escaped {
                 escaped = false;
+                prev_char = None;
                 continue;
             }
 
             match ch {
                 '\\' if !in_single => escaped = true,
+                '`' if !in_single => in_backtick = !in_backtick,
+                _ if in_backtick => {}
                 '\'' if !in_double => in_single = !in_single,
                 '"' if !in_single => in_double = !in_double,
                 '(' if !in_single && !in_double => paren_depth += 1,
                 ')' if !in_single && !in_double && paren_depth > 0 => paren_depth -= 1,
-                '{' if !in_single && !in_double => brace_depth += 1,
+                '{' if !in_single && !in_double && (brace_depth > 0 || prev_char == Some('$')) => {
+                    brace_depth += 1
+                }
                 '}' if !in_single && !in_double && brace_depth > 0 => brace_depth -= 1,
                 _ => {}
             }
+            prev_char = Some(ch);
         }
 
         Some((text, cursor))
     }
 
+    /// bash-style `name[a b]=v`; in zsh unquoted blanks end the word, so it is never an assignment.
     pub(in crate::parser) fn try_parse_split_indexed_assignment_from_text(
         &mut self,
     ) -> Option<Assignment> {
-        if !self.at(TokenKind::Word) {
+        if !self.at(TokenKind::Word) || self.dialect == ShellDialect::Zsh {
             return None;
         }
 
@@ -525,7 +538,11 @@ impl<'a> Parser<'a> {
             SubscriptInterpretation::Contextual,
         )?;
 
-        while self.current_token.is_some() && self.current_span.start.offset() < end.offset() {
+        let end = end.offset();
+        while self.current_token.is_some() && self.current_span.start.offset() < end {
+            if self.current_span.end.offset() > end && self.relex_from_source_offset(end) {
+                break;
+            }
             self.advance();
         }
 
@@ -602,6 +619,10 @@ impl<'a> Parser<'a> {
                     index = next_index;
                     continue;
                 }
+                if inner[index..].starts_with("\\\n") {
+                    index += "\\\n".len();
+                    continue;
+                }
                 if ch == '#' {
                     while index < inner.len() {
                         let Some(comment_ch) = inner[index..].chars().next() else {
@@ -628,6 +649,17 @@ impl<'a> Parser<'a> {
                 && let Some(end) = Self::scan_raw_dollar_paren_substitution_end(inner, index)
             {
                 index = end;
+                continue;
+            }
+
+            if ch == '$'
+                && !in_single
+                && self.dialect == ShellDialect::Zsh
+                && inner[next_index..].starts_with('{')
+                && let Some(consumed) =
+                    Self::scan_array_parameter_expansion_len(&inner[next_index + 1..])
+            {
+                index = next_index + 1 + consumed;
                 continue;
             }
 
@@ -666,10 +698,12 @@ impl<'a> Parser<'a> {
                     && !in_single
                     && !in_double
                     && !in_backtick
-                    && bracket_depth == 0
-                    && brace_depth == 0
+                    && ((bracket_depth == 0 && brace_depth == 0)
+                        || self.dialect == ShellDialect::Zsh)
                     && paren_depth == 0 =>
                 {
+                    bracket_depth = 0;
+                    brace_depth = 0;
                     if let Some(start) = start.take() {
                         ranges.push((start, index));
                     }

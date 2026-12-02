@@ -95,20 +95,6 @@ impl<'a> Parser<'a> {
         self.current_token_kind == Some(kind)
     }
 
-    pub(super) fn current_token_has_leading_whitespace(&self) -> bool {
-        self.current_span.start.offset() > 0
-            && self.input[..self.current_span.start.offset()]
-                .chars()
-                .next_back()
-                .is_some_and(|ch| matches!(ch, ' ' | '\t' | '\n'))
-    }
-
-    pub(super) fn current_token_is_tight_to_next_token(&mut self) -> bool {
-        let current_end = self.current_span.end.offset();
-        self.peek_next()
-            .is_some_and(|token| token.span.start.offset() == current_end)
-    }
-
     pub(super) fn at_in_set(&self, set: TokenSet) -> bool {
         self.current_token_kind
             .is_some_and(|kind| set.contains(kind))
@@ -147,6 +133,7 @@ impl<'a> Parser<'a> {
             b"done" => Some(Keyword::Done),
             b"esac" => Some(Keyword::Esac),
             b"in" => Some(Keyword::In),
+            b"end" => Some(Keyword::End),
             _ => None,
         }
     }

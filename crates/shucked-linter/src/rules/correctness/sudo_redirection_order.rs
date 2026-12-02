@@ -1,4 +1,4 @@
-use shucked_ast::{Redirect, RedirectKind, Span};
+use shucked_ast::{Redirect, RedirectKind};
 
 use crate::{Checker, Rule, Violation, WrapperKind};
 
@@ -23,13 +23,15 @@ pub fn sudo_redirection_order(checker: &mut Checker) {
             fact.has_wrapper(WrapperKind::SudoFamily) && fact.options().sudo_family().is_some()
         })
         .flat_map(|fact| {
-            fact.redirect_facts().iter().filter_map(|redirect| {
-                (is_hazardous_sudo_redirect(redirect.redirect())
-                    && !redirect
-                        .analysis()
-                        .is_some_and(|analysis| analysis.is_definitely_dev_null()))
-                .then_some(sudo_redirect_span(redirect.redirect()))
-            })
+            fact.redirect_facts()
+                .iter()
+                .filter(|redirect| {
+                    is_hazardous_sudo_redirect(redirect.redirect())
+                        && !redirect
+                            .analysis()
+                            .is_some_and(|analysis| analysis.is_definitely_dev_null())
+                })
+                .map(|redirect| redirect.operator_arrow_span(checker.source()))
         })
         .collect::<Vec<_>>();
 
@@ -47,42 +49,8 @@ fn is_hazardous_sudo_redirect(redirect: &Redirect) -> bool {
             | RedirectKind::Output
             | RedirectKind::Append
             | RedirectKind::OutputBoth
+            | RedirectKind::AppendBoth
     )
-}
-
-fn sudo_redirect_span(redirect: &Redirect) -> Span {
-    let start = match redirect.kind {
-        RedirectKind::OutputBoth => redirect.span.start.advanced_by("&"),
-        RedirectKind::Output
-        | RedirectKind::Clobber
-        | RedirectKind::Append
-        | RedirectKind::Input
-        | RedirectKind::ReadWrite
-        | RedirectKind::HereDoc
-        | RedirectKind::HereDocStrip
-        | RedirectKind::HereString
-        | RedirectKind::DupOutput
-        | RedirectKind::DupInput => redirect.span.start,
-    };
-    let end = match redirect.kind {
-        RedirectKind::Append => start.advanced_by(">>"),
-        RedirectKind::Output
-        | RedirectKind::Clobber
-        | RedirectKind::Input
-        | RedirectKind::ReadWrite
-        | RedirectKind::HereDoc
-        | RedirectKind::HereDocStrip
-        | RedirectKind::HereString
-        | RedirectKind::DupOutput
-        | RedirectKind::DupInput
-        | RedirectKind::OutputBoth => start.advanced_by(">"),
-    };
-
-    if redirect.kind == RedirectKind::Input {
-        return Span::from_positions(start, start.advanced_by("<"));
-    }
-
-    Span::from_positions(start, end)
 }
 
 #[cfg(test)]

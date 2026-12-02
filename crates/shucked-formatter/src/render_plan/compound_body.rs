@@ -22,6 +22,7 @@ pub(crate) enum CompoundBodyLayout {
     DoDone(DoDoneBodyLayout),
     DirectInline,
     BraceGroup { prefix: &'static str },
+    ListEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +103,10 @@ impl<'a> CompoundBodyPlan<'a> {
         Self::from_layout(site, CompoundBodyLayout::BraceGroup { prefix }, context)
     }
 
+    pub(crate) fn end_keyword(site: CompoundBodySite<'a>, context: RenderContext<'_, '_>) -> Self {
+        Self::from_layout(site, CompoundBodyLayout::ListEnd, context)
+    }
+
     fn from_layout(
         site: CompoundBodySite<'a>,
         layout: CompoundBodyLayout,
@@ -141,6 +146,10 @@ impl<'a> CompoundBodyPlan<'a> {
 
     pub(crate) fn open_suffix_span(self) -> Option<Span> {
         self.open_suffix_span
+    }
+
+    pub(crate) fn site(self) -> CompoundBodySite<'a> {
+        self.site
     }
 
     pub(crate) fn preserve_open_blank(self) -> bool {

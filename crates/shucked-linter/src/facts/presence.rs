@@ -378,7 +378,8 @@ fn collect_presence_tested_names_from_conditional_expr(
         | ConditionalExpr::Binary(_)
         | ConditionalExpr::Pattern(_)
         | ConditionalExpr::Regex(_)
-        | ConditionalExpr::VarRef(_) => {}
+        | ConditionalExpr::VarRef(_)
+        | ConditionalExpr::Module(_) => {}
         ConditionalExpr::Parenthesized(_) => {
             unreachable!("parentheses should be stripped before collecting presence tests")
         }
@@ -407,7 +408,8 @@ fn collect_presence_tested_name_from_conditional_variable_set_operand(
         ConditionalExpr::Unary(_)
         | ConditionalExpr::Binary(_)
         | ConditionalExpr::Pattern(_)
-        | ConditionalExpr::Regex(_) => {}
+        | ConditionalExpr::Regex(_)
+        | ConditionalExpr::Module(_) => {}
     }
 }
 

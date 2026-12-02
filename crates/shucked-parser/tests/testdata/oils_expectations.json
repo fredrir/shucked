@@ -144,8 +144,8 @@
     "reason": "corpus case intentionally exercises a shell parse error"
   },
   "oils/parse-errors.test.sh::array literal inside array is a parse error": {
-    "expectation": "parse_ok",
-    "reason": "bash accepts this array literal form at parse time even though the fixture highlights it as a shell quirk"
+    "expectation": "parse_err",
+    "reason": "corpus case intentionally exercises a shell parse error"
   },
   "oils/parse-errors.test.sh::array literal inside loop is a parse error": {
     "expectation": "parse_err",
@@ -170,6 +170,38 @@
   "oils/parse-errors.test.sh::misplaced ;;": {
     "expectation": "parse_err",
     "reason": "corpus case intentionally exercises a shell parse error"
+  },
+  "oils/toysh-posix.test.sh::Command Sub Syntax Error": {
+    "expectation": "parse_err",
+    "reason": "corpus case intentionally exercises a shell parse error"
+  },
+  "oils/regex.test.sh::Regex with == and not =~ is parse error, different lexer mode required": {
+    "expectation": "parse_err",
+    "reason": "corpus case intentionally exercises a shell parse error"
+  },
+  "oils/parse-errors.test.sh::misplaced parentheses are not a subshell": {
+    "expectation": "parse_err",
+    "reason": "corpus case intentionally exercises a shell parse error"
+  },
+  "oils/parse-errors.test.sh::%foo=() is parse error (regression)": {
+    "expectation": "parse_err",
+    "reason": "corpus case intentionally exercises a shell parse error"
+  },
+  "oils/bugs.test.sh::Function names": {
+    "expectation": "parse_err",
+    "reason": "bash -n rejects `foo $x() {`: a command word cannot be followed by `(`"
+  },
+  "oils/extglob-files.test.sh::no match": {
+    "expectation": "parse_err",
+    "reason": "bash -n rejects the `,(osh|style)` line, which only runs under OSH"
+  },
+  "oils/parse-errors.test.sh::{ is its own word, needs a space": {
+    "expectation": "parse_err",
+    "reason": "bash reads `{ls` as a plain word, so the later `}` is an unexpected closer"
+  },
+  "oils/parse-errors.test.sh::} on the second line": {
+    "expectation": "parse_err",
+    "reason": "bash reads `{ls` as a plain word, so the later `}` is an unexpected closer"
   },
   "oils/parse-errors.test.sh::} is a parse error": {
     "expectation": "parse_err",

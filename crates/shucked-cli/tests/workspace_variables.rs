@@ -4,10 +4,33 @@ use std::path::Path;
 use assert_cmd::Command;
 use serde_json::Value;
 
+fn shucked(root: &Path) -> Command {
+    let home = root.join("home");
+    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    cmd.current_dir(root)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", root.join("xdg-config"))
+        .env("XDG_CACHE_HOME", root.join("xdg-cache"))
+        .env("APPDATA", root.join("appdata").join("Roaming"))
+        .env("LOCALAPPDATA", root.join("appdata").join("Local"))
+        .env("SHUCKED_CONFIG_HOME", root.join("user-config"));
+    for name in [
+        "SHUCKED_CACHE_DIR",
+        "SHUCKED_OUTPUT_FORMAT",
+        "SHUCK_SHELLCHECK_COMPAT",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+        "CLICOLOR",
+        "NO_COLOR",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
 fn check(root: &Path, extra: &[&str]) -> Vec<Value> {
-    let output = Command::cargo_bin("shucked")
-        .unwrap()
-        .current_dir(root)
+    let output = shucked(root)
         .env("SHUCKED_CACHE_DIR", root.join("cache"))
         .args(["check", ".", "--select", "C001", "--output-format", "json"])
         .args(extra)
@@ -42,9 +65,7 @@ fn workspace_consumers_keep_shared_assignments_and_unsafe_fixes_intact() {
     fs::write(root.path().join("backup-sanity"), CONSUMER).unwrap();
     assert!(check(root.path(), &[]).is_empty());
     assert!(check(root.path(), &["--fix", "--unsafe-fixes"]).is_empty());
-    Command::cargo_bin("shucked")
-        .unwrap()
-        .current_dir(root.path())
+    shucked(root.path())
         .args(["check", ".", "--select", "C001", "--add-ignore"])
         .assert()
         .success();
@@ -105,9 +126,7 @@ fn workspace_usage_follows_transitive_and_sibling_sources_without_extensions() {
         };
         fs::write(root.path().join("consumer.sh"), consumer).unwrap();
         // Include the extensionless helper explicitly so its diagnostics are reported.
-        let output = Command::cargo_bin("shucked")
-            .unwrap()
-            .current_dir(root.path())
+        let output = shucked(root.path())
             .env("SHUCKED_CACHE_DIR", root.path().join("cache"))
             .args([
                 "check",
@@ -200,9 +219,7 @@ echo "$ADMIN_DIR"
             format!("{unused_directory}/common.sh")
         );
     }
-    Command::cargo_bin("shucked")
-        .unwrap()
-        .current_dir(root.path())
+    shucked(root.path())
         .args([
             "check",
             "scripts/backup-sanity",
@@ -393,9 +410,7 @@ fn adding_an_ignore_keeps_later_workspace_assignment_locations_current() {
         "source ./values.sh\necho \"$ADMIN_DIR\"\n",
     )
     .unwrap();
-    Command::cargo_bin("shucked")
-        .unwrap()
-        .current_dir(root.path())
+    shucked(root.path())
         .args(["check", ".", "--select", "C001", "--add-ignore"])
         .assert()
         .success();
@@ -438,9 +453,7 @@ LIB_DIR="$ROOT_DIR/lib one"
             assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
             assert_eq!(diagnostics[0]["filename"], format!("{unused}/values.sh"));
         }
-        Command::cargo_bin("shucked")
-            .unwrap()
-            .current_dir(root.path())
+        shucked(root.path())
             .args(["check", "consumer.sh", "--select", "C006", "--no-cache"])
             .assert()
             .success();
@@ -507,9 +520,7 @@ fn loader_exports_are_available_only_after_persistent_calls() {
             format!("load() {{ {body}; }}\n{invocation}\necho \"$value\"\n"),
         )
         .unwrap();
-        let output = Command::cargo_bin("shucked")
-            .unwrap()
-            .current_dir(root.path())
+        let output = shucked(root.path())
             .args([
                 "check",
                 "consumer.sh",

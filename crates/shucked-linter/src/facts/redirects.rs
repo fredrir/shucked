@@ -587,6 +587,37 @@ impl<'a> RedirectFact<'a> {
         self.operator_span
     }
 
+    /// The `>`/`<` run inside the operator, such as `>>` in `&>>` or `>` in `>|`.
+    pub fn operator_arrow_span(&self, source: &str) -> Span {
+        let start = self.operator_span_from_arrow(source).start;
+        let operator = self.operator_span.slice(source);
+        let arrow_start = start.offset() - self.operator_span.start.offset();
+        let Some(&arrow) = operator.as_bytes().get(arrow_start) else {
+            return self.operator_span;
+        };
+        let arrow_len = operator.as_bytes()[arrow_start..]
+            .iter()
+            .take_while(|byte| **byte == arrow)
+            .count();
+        Span::from_positions(
+            start,
+            start.advanced_by(&operator[arrow_start..arrow_start + arrow_len]),
+        )
+    }
+
+    /// The operator from its first `>`/`<` on, such as `>>` in `&>>` or `>|` in `>|`.
+    pub fn operator_span_from_arrow(&self, source: &str) -> Span {
+        let operator = self.operator_span.slice(source);
+        let Some(arrow_start) = operator.find(['>', '<']) else {
+            return self.operator_span;
+        };
+        let start = self
+            .operator_span
+            .start
+            .advanced_by(&operator[..arrow_start]);
+        Span::from_positions(start, self.operator_span.end)
+    }
+
     pub fn target_span(&self) -> Option<Span> {
         self.target_span
     }
@@ -635,7 +666,8 @@ pub(crate) fn analyze_redirect_target(
         | RedirectKind::Append
         | RedirectKind::Input
         | RedirectKind::ReadWrite
-        | RedirectKind::OutputBoth => (
+        | RedirectKind::OutputBoth
+        | RedirectKind::AppendBoth => (
             RedirectTargetKind::File,
             Some(
                 if static_word_text(target, source).as_deref() == Some("/dev/null") {
@@ -671,7 +703,7 @@ pub(crate) fn build_redirect_facts<'a>(
         .map(|redirect| RedirectFact {
             redirect,
             brace_fd_redirection_span: brace_fd_redirection_span(redirect, source),
-            operator_span: redirect_operator_span(redirect),
+            operator_span: redirect.operator_span,
             target_span: redirect.word_target().map(|word| word.span),
             arithmetic_update_operator_spans: redirect
                 .word_target()
@@ -709,7 +741,8 @@ pub(crate) fn comparable_redirect_name_uses(
             RedirectKind::Output
             | RedirectKind::Clobber
             | RedirectKind::Append
-            | RedirectKind::OutputBoth => {
+            | RedirectKind::OutputBoth
+            | RedirectKind::AppendBoth => {
                 comparable_name_uses_with_quoted_literals(word, semantic, source)
             }
             RedirectKind::Input
@@ -757,38 +790,6 @@ pub(crate) fn brace_fd_gap_allows_attachment(gap: &str) -> bool {
     }
 
     true
-}
-
-pub(crate) fn redirect_operator_span(redirect: &Redirect) -> Span {
-    let operator_start = redirect
-        .fd_var_span
-        .map(|span| span.end)
-        .or_else(|| {
-            redirect
-                .fd
-                .filter(|fd| *fd >= 0)
-                .map(|fd| redirect.span.start.advanced_by(&fd.to_string()))
-        })
-        .unwrap_or(redirect.span.start);
-    let operator_end = operator_start.advanced_by(redirect_operator_text(redirect.kind));
-
-    Span::from_positions(operator_start, operator_end)
-}
-
-pub(crate) fn redirect_operator_text(kind: RedirectKind) -> &'static str {
-    match kind {
-        RedirectKind::Output => ">",
-        RedirectKind::Clobber => ">|",
-        RedirectKind::Append => ">>",
-        RedirectKind::Input => "<",
-        RedirectKind::ReadWrite => "<>",
-        RedirectKind::HereDoc => "<<",
-        RedirectKind::HereDocStrip => "<<-",
-        RedirectKind::HereString => "<<<",
-        RedirectKind::DupOutput => ">&",
-        RedirectKind::DupInput => "<&",
-        RedirectKind::OutputBoth => "&>",
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -919,9 +920,7 @@ fn duplicate_redirect_fds(redirect: &RedirectFact<'_>, source: &str) -> SmallVec
 
     match redirect_data.kind {
         RedirectKind::Output | RedirectKind::Clobber | RedirectKind::Append => {
-            if output_redirect_is_csh_both_target(redirect_data, source)
-                || append_redirect_is_output_both(redirect_data, source)
-            {
+            if output_redirect_is_csh_both_target(redirect_data, source) {
                 if redirect_data.fd == Some(1) {
                     fds.push(1);
                     fds.push(2);
@@ -957,9 +956,12 @@ fn duplicate_redirect_fds(redirect: &RedirectFact<'_>, source: &str) -> SmallVec
         RedirectKind::DupInput if dup_redirects_to_descriptor(redirect_data, source) => {
             fds.push(redirect_data.fd.unwrap_or(0));
         }
-        RedirectKind::OutputBoth => {
-            fds.push(1);
-            fds.push(2);
+        RedirectKind::OutputBoth | RedirectKind::AppendBoth => {
+            let fd = redirect_data.fd.unwrap_or(1);
+            fds.push(fd);
+            if fd != 2 {
+                fds.push(2);
+            }
         }
         RedirectKind::DupOutput | RedirectKind::DupInput => {}
     }
@@ -987,7 +989,8 @@ fn redirect_read_fds(redirect: &RedirectFact<'_>, source: &str) -> SmallVec<[i32
         | RedirectKind::HereDoc
         | RedirectKind::HereDocStrip
         | RedirectKind::HereString
-        | RedirectKind::OutputBoth => {}
+        | RedirectKind::OutputBoth
+        | RedirectKind::AppendBoth => {}
     }
 
     fds
@@ -1014,12 +1017,11 @@ fn duplicate_redirect_report_span(redirect: &RedirectFact<'_>, source: &str) -> 
         RedirectKind::HereDoc | RedirectKind::HereDocStrip => {
             Some(redirect.redirect().heredoc()?.delimiter.span)
         }
-        RedirectKind::OutputBoth => output_both_redirect_report_span(redirect.redirect(), source),
+        RedirectKind::OutputBoth | RedirectKind::AppendBoth => {
+            output_both_redirect_report_span(redirect.redirect(), source)
+        }
         RedirectKind::Output if output_redirect_is_csh_both_target(redirect.redirect(), source) => {
             csh_both_output_redirect_report_span(redirect, source)
-        }
-        RedirectKind::Append if append_redirect_is_output_both(redirect.redirect(), source) => {
-            output_both_redirect_report_span(redirect.redirect(), source)
         }
         RedirectKind::Output
         | RedirectKind::Clobber
@@ -1075,21 +1077,6 @@ fn dup_redirect_descriptor_target(redirect: &Redirect, source: &str) -> Option<i
 
 fn output_redirect_is_csh_both_target(redirect: &Redirect, source: &str) -> bool {
     csh_both_output_redirect_span_and_target(redirect, source).is_some()
-}
-
-fn append_redirect_is_output_both(redirect: &Redirect, source: &str) -> bool {
-    if redirect.kind != RedirectKind::Append || redirect.fd.is_some() {
-        return false;
-    }
-    let Some(target) = redirect.word_target() else {
-        return false;
-    };
-    let Some(prefix) = source.get(redirect.span.start.offset()..target.span.start.offset()) else {
-        return false;
-    };
-    prefix
-        .strip_prefix("&>>")
-        .is_some_and(|gap| gap.bytes().all(|byte| byte.is_ascii_whitespace()))
 }
 
 fn csh_both_output_redirect_report_span(redirect: &RedirectFact<'_>, source: &str) -> Option<Span> {

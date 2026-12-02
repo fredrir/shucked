@@ -12,16 +12,41 @@ impl<'a> Lexer<'a> {
 
             match (self.second_char(), self.third_char()) {
                 (Some('>'), Some('>')) => {
-                    if self.fourth_char() == Some('|') {
-                        self.consume_ascii_chars(4);
-                    } else {
-                        self.consume_ascii_chars(3);
+                    let fourth = self.fourth_char();
+                    if self.zsh_syntax_enabled() && fourth == Some('&') {
+                        let suffix = self.lookahead_chars().nth(4);
+                        let len = 4 + usize::from(self.is_zsh_clobber_suffix(suffix));
+                        self.consume_ascii_chars(len);
+                        return Some(LexedToken::fd(TokenKind::RedirectBothAppend, fd));
                     }
+                    let clobber = self.is_zsh_clobber_suffix(fourth);
+                    self.consume_ascii_chars(3 + usize::from(clobber));
                     return Some(LexedToken::fd(TokenKind::RedirectFdAppend, fd));
                 }
                 (Some('>'), Some('|')) => {
                     self.consume_ascii_chars(3);
                     return Some(LexedToken::fd(TokenKind::Clobber, fd));
+                }
+                (Some('>'), third) if self.is_zsh_clobber_suffix(third) => {
+                    self.consume_ascii_chars(3);
+                    return Some(LexedToken::fd(TokenKind::Clobber, fd));
+                }
+                (Some('>'), Some('&')) if self.is_zsh_clobber_suffix(self.fourth_char()) => {
+                    self.consume_ascii_chars(4);
+                    return Some(LexedToken::fd(TokenKind::RedirectBoth, fd));
+                }
+                (Some('&'), Some('>')) if self.zsh_syntax_enabled() => {
+                    self.consume_ascii_chars(3);
+                    let kind = if self.peek_char() == Some('>') {
+                        self.consume_ascii_chars(1);
+                        TokenKind::RedirectBothAppend
+                    } else {
+                        TokenKind::RedirectBoth
+                    };
+                    if matches!(self.peek_char(), Some('|' | '!')) {
+                        self.consume_ascii_chars(1);
+                    }
+                    return Some(LexedToken::fd(kind, fd));
                 }
                 (Some('>'), Some('&')) => {
                     self.consume_ascii_chars(3);
@@ -47,6 +72,7 @@ impl<'a> Lexer<'a> {
                     self.consume_ascii_chars(2);
                     return Some(LexedToken::fd(TokenKind::RedirectFd, fd));
                 }
+                (Some('<'), _) if self.zsh_numeric_range_len(1).is_some() => {}
                 (Some('<'), Some('&')) => {
                     self.consume_ascii_chars(3);
 
@@ -126,22 +152,24 @@ impl<'a> Lexer<'a> {
                 chunk
             };
             if !chunk.is_empty() {
-                let continues = matches!(
-                    self.peek_char(),
-                    Some(next)
-                        if Self::is_word_char(next)
-                            || next == '$'
-                            || matches!(next, '\'' | '"')
-                            || next == '{'
-                            || (next == '\\' && self.second_char() == Some('\n'))
-                            || (next == '('
-                                && (chunk.ends_with('=')
-                                    || Self::word_can_take_parenthesized_suffix(chunk)))
-                );
-                let continues = continues
-                    || (self.peek_char() == Some('(')
-                        && (self.looks_like_zsh_alternative_glob_suffix(chunk)
-                            || self.looks_like_zsh_glob_modifier_suffix(chunk)));
+                let next_is_numeric_range =
+                    self.peek_char() == Some('<') && self.zsh_numeric_range_len(0).is_some();
+                let takes_paren_suffix = self.peek_char() == Some('(')
+                    && (chunk.ends_with('=')
+                        || self.word_can_take_parenthesized_suffix(chunk)
+                        || self.looks_like_zsh_alternative_glob_suffix(chunk)
+                        || self.looks_like_zsh_glob_modifier_suffix(chunk)
+                        || self.zsh_glob_group_char_len(0).is_some());
+                let continues = takes_paren_suffix
+                    || next_is_numeric_range
+                    || matches!(
+                        self.peek_char(),
+                        Some(next)
+                            if Self::is_word_char(next)
+                                || next == '$'
+                                || matches!(next, '\'' | '"' | '{' | '}')
+                                || (next == '\\' && self.second_char() == Some('\n'))
+                    );
 
                 if !continues {
                     let end = self.current_position();
@@ -152,12 +180,7 @@ impl<'a> Lexer<'a> {
                     ));
                 }
 
-                if self.peek_char() == Some('(')
-                    && (chunk.ends_with('=')
-                        || Self::word_can_take_parenthesized_suffix(chunk)
-                        || self.looks_like_zsh_alternative_glob_suffix(chunk)
-                        || self.looks_like_zsh_glob_modifier_suffix(chunk))
-                {
+                if takes_paren_suffix || next_is_numeric_range {
                     return self.read_complex_word(start);
                 }
 
@@ -188,12 +211,10 @@ impl<'a> Lexer<'a> {
         &mut self,
         start: Position,
     ) -> Option<LexedToken<'a>> {
-        if self.peek_char() == Some('$') {
-            match self.second_char() {
-                Some('\'') => return self.read_dollar_single_quoted_string(),
-                Some('"') => return self.read_dollar_double_quoted_string(),
-                _ => {}
-            }
+        match self.dollar_quote_after_continuations() {
+            Some('\'') => return self.read_dollar_single_quoted_string(),
+            Some('"') => return self.read_dollar_double_quoted_string(),
+            _ => {}
         }
 
         let segment = match self.read_unquoted_segment(start) {
@@ -218,7 +239,7 @@ impl<'a> Lexer<'a> {
                 break;
             } else if ch == '$' {
                 let expansion_start = self.current_position();
-                if matches!(self.second_char(), Some('\'') | Some('"'))
+                if self.dollar_quote_after_continuations().is_some()
                     && (self.current_position().offset() > start.offset()
                         || word.as_ref().is_some_and(|word| !word.is_empty()))
                 {
@@ -229,6 +250,7 @@ impl<'a> Lexer<'a> {
                 self.advance();
 
                 Self::push_capture_char(&mut word, ch); // push the '$'
+                self.skip_line_continuations_into(&mut word, start);
 
                 // Check for $[ / $( / ${ forms before falling back to variable text.
                 if self.peek_char() == Some('[') {
@@ -263,7 +285,9 @@ impl<'a> Lexer<'a> {
                     // doesn't stop at the inner }.
                     Self::push_capture_char(&mut word, '{');
                     self.advance();
-                    let _ = self.read_param_expansion_into(&mut word, start, false);
+                    if let Err(kind) = self.read_param_expansion_into(&mut word, start, false) {
+                        return Err(LexerError::new(kind, expansion_start));
+                    }
                 } else {
                     // Check for special single-character variables ($?, $#, $@, $*, $!, $$, $-, $0-$9)
                     if let Some(c) = self.peek_char() {
@@ -286,18 +310,17 @@ impl<'a> Lexer<'a> {
                     }
                 }
             } else if ch == '{' {
-                if self.looks_like_mid_word_brace_segment() {
-                    // Keep balanced {...} forms attached to the current word so
-                    // plain literals like foo{bar} and brace expansions stay intact.
-                    Self::push_capture_char(&mut word, ch);
-                    self.advance();
-                    self.consume_mid_word_brace_segment(&mut word);
-                } else {
-                    // Unmatched literal braces in regexes like ^{ should not swallow
-                    // trailing delimiters such as ]] or then.
-                    Self::push_capture_char(&mut word, ch);
-                    self.advance();
+                self.word_brace_depth += 1;
+                Self::push_capture_char(&mut word, ch);
+                self.advance();
+            } else if ch == '}' {
+                if self.word_brace_depth > 0 {
+                    self.word_brace_depth -= 1;
+                } else if self.zsh_close_brace_ends_word() {
+                    break;
                 }
+                Self::push_capture_char(&mut word, ch);
+                self.advance();
             } else if ch == '`' {
                 // Preserve legacy backticks verbatim so the parser can keep the
                 // original syntax form.
@@ -342,26 +365,6 @@ impl<'a> Lexer<'a> {
                         Self::push_capture_char(&mut word, '\x00');
                         Self::push_capture_char(&mut word, next);
                         self.advance();
-                        if next == '{'
-                            && self.current_word_surface_is_single_char(start, &word, '{')
-                            && self.escaped_brace_sequence_looks_like_brace_expansion()
-                        {
-                            let mut depth = 1;
-                            while let Some(c) = self.peek_char() {
-                                Self::push_capture_char(&mut word, c);
-                                self.advance();
-                                match c {
-                                    '{' => depth += 1,
-                                    '}' => {
-                                        depth -= 1;
-                                        if depth == 0 {
-                                            break;
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
                     }
                 } else {
                     Self::push_capture_char(&mut word, '\\');
@@ -421,7 +424,9 @@ impl<'a> Lexer<'a> {
                 }
             } else if ch == '('
                 && (self.current_word_surface_ends_with_extglob_prefix(start, &word)
-                    || self.current_word_surface_can_take_zsh_glob_modifier_suffix(start, &word))
+                    || self.current_word_surface_can_take_zsh_glob_modifier_suffix(start, &word)
+                    || self.zsh_syntax_enabled()
+                        && text_ends_with_zsh_numeric_range(self.current_word_text(start, &word)))
             {
                 // Extglob and zsh glob modifiers consume through matching )
                 // including nested parens.
@@ -446,6 +451,26 @@ impl<'a> Lexer<'a> {
                             }
                         }
                         _ => {}
+                    }
+                }
+            } else if ch == '('
+                && self
+                    .current_word_surface_last_char(start, &word)
+                    .is_some_and(|last| last != '=')
+                && let Some(group_len) = self.zsh_glob_group_char_len(0)
+            {
+                for _ in 0..group_len {
+                    let Some(group_char) = self.advance() else {
+                        break;
+                    };
+                    Self::push_capture_char(&mut word, group_char);
+                }
+            } else if ch == '<'
+                && let Some(range_len) = self.zsh_numeric_range_len(0)
+            {
+                for _ in 0..range_len {
+                    if let Some(range_char) = self.advance() {
+                        Self::push_capture_char(&mut word, range_char);
                     }
                 }
             } else if Self::is_plain_word_char(ch) {
@@ -563,21 +588,28 @@ impl<'a> Lexer<'a> {
                 Some('"') => {
                     word.push_segment(self.read_double_quoted_segment()?);
                 }
-                Some('$') if self.second_char() == Some('\'') => {
+                Some('$') if self.dollar_quote_after_continuations() == Some('\'') => {
                     word.push_segment(self.read_dollar_single_quoted_segment()?);
                 }
-                Some('$') if self.second_char() == Some('"') => {
+                Some('$') if self.dollar_quote_after_continuations() == Some('"') => {
                     word.push_segment(self.read_dollar_double_quoted_segment()?);
                 }
                 Some('(')
-                    if Self::lexed_word_can_take_parenthesized_suffix(word)
+                    if self.lexed_word_can_take_parenthesized_suffix(word)
                         || self.looks_like_zsh_alternative_glob_suffix(&word.joined_text())
-                        || self.looks_like_zsh_glob_modifier_suffix(&word.joined_text()) =>
+                        || self.looks_like_zsh_glob_modifier_suffix(&word.joined_text())
+                        || self.lexed_word_has_zsh_numeric_range(word) =>
                 {
                     let Some(segment) = self.read_parenthesized_word_suffix_segment() else {
                         unreachable!("peeked '(' should produce a suffix segment");
                     };
                     word.push_segment(segment);
+                }
+                Some('(') if !word.ends_with_plain_char('=') => {
+                    let Some(group_len) = self.zsh_glob_group_char_len(0) else {
+                        break;
+                    };
+                    word.push_segment(self.read_zsh_glob_group_segment(group_len));
                 }
                 _ => {
                     if let Some(segment) = self.read_plain_continuation_segment() {
@@ -651,243 +683,6 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Check if the content starting with { looks like a brace expansion
-    /// Brace expansion: {a,b,c} or {1..5} (contains , or ..)
-    /// Brace group: { cmd; } (contains spaces, semicolons, newlines)
-    /// Caps lookahead to prevent O(n^2) scanning when input
-    /// contains many unmatched `{` characters (issue #997).
-    pub(in crate::parser) fn looks_like_brace_expansion(&mut self) -> bool {
-        const MAX_LOOKAHEAD: usize = 10_000;
-        let brace_ccl_enabled = self.brace_ccl_enabled();
-
-        let mut chars = self.lookahead_chars();
-
-        // Skip the opening {
-        if chars.next() != Some('{') {
-            return false;
-        }
-
-        let mut depth = 1;
-        let mut paren_depth = 0usize;
-        let mut has_comma = false;
-        let mut has_dot_dot = false;
-        let mut escaped = false;
-        let mut in_single = false;
-        let mut in_double = false;
-        let mut in_backtick = false;
-        let mut prev_char = None;
-        let mut scanned = 0usize;
-
-        for ch in chars {
-            scanned += 1;
-            if scanned > MAX_LOOKAHEAD {
-                return false;
-            }
-
-            let brace_surface_active = !in_single && !in_double && !in_backtick;
-            let at_top_level = depth == 1 && paren_depth == 0 && brace_surface_active;
-
-            match ch {
-                _ if escaped => {
-                    escaped = false;
-                }
-                '\\' if !in_single => escaped = true,
-                '\'' if !in_double && !in_backtick => in_single = !in_single,
-                '"' if !in_single && !in_backtick => in_double = !in_double,
-                '`' if !in_single && !in_double => in_backtick = !in_backtick,
-                '(' if brace_surface_active && (paren_depth > 0 || prev_char == Some('$')) => {
-                    paren_depth += 1
-                }
-                ')' if brace_surface_active && paren_depth > 0 => paren_depth -= 1,
-                '{' if !in_single && !in_double && !in_backtick => depth += 1,
-                '}' if !in_single && !in_double && !in_backtick => {
-                    depth -= 1;
-                    if depth == 0 {
-                        // Found matching }, check if we have brace expansion markers
-                        return has_comma || has_dot_dot || (brace_ccl_enabled && scanned > 1);
-                    }
-                }
-                ',' if at_top_level => has_comma = true,
-                '.' if at_top_level && prev_char == Some('.') => has_dot_dot = true,
-                // Brace groups have whitespace/newlines/semicolons at depth 1
-                ' ' | '\t' | '\n' | ';' if at_top_level => return false,
-                _ => {}
-            }
-            prev_char = Some(ch);
-        }
-
-        false
-    }
-
-    pub(in crate::parser) fn consume_mid_word_brace_segment(&mut self, word: &mut Option<String>) {
-        let mut brace_depth = 1usize;
-        let mut paren_depth = 0usize;
-        let mut escaped = false;
-        let mut in_single = false;
-        let mut in_double = false;
-        let mut in_backtick = false;
-        let mut prev_char = None;
-
-        while let Some(ch) = self.peek_char() {
-            Self::push_capture_char(word, ch);
-            self.advance();
-
-            if escaped {
-                escaped = false;
-                prev_char = Some(ch);
-                continue;
-            }
-
-            match ch {
-                '\\' if !in_single => escaped = true,
-                '\'' if !in_double && !in_backtick => in_single = !in_single,
-                '"' if !in_single && !in_backtick => in_double = !in_double,
-                '`' if !in_single && !in_double => in_backtick = !in_backtick,
-                '(' if !in_single
-                    && !in_double
-                    && !in_backtick
-                    && (paren_depth > 0 || prev_char == Some('$')) =>
-                {
-                    paren_depth += 1
-                }
-                ')' if !in_single && !in_double && !in_backtick && paren_depth > 0 => {
-                    paren_depth -= 1
-                }
-                '{' if !in_single && !in_double && !in_backtick => brace_depth += 1,
-                '}' if !in_single && !in_double && !in_backtick => {
-                    brace_depth -= 1;
-                    if brace_depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-
-            prev_char = Some(ch);
-        }
-    }
-
-    pub(in crate::parser) fn consume_brace_word_body(&mut self, word: &mut String) {
-        let mut brace_depth = 1usize;
-        let mut paren_depth = 0usize;
-        let mut escaped = false;
-        let mut in_single = false;
-        let mut in_double = false;
-        let mut in_backtick = false;
-        let mut prev_char = None;
-
-        while let Some(ch) = self.peek_char() {
-            word.push(ch);
-            self.advance();
-
-            if escaped {
-                escaped = false;
-                prev_char = Some(ch);
-                continue;
-            }
-
-            match ch {
-                '\\' if !in_single => escaped = true,
-                '\'' if !in_double && !in_backtick => in_single = !in_single,
-                '"' if !in_single && !in_backtick => in_double = !in_double,
-                '`' if !in_single && !in_double => in_backtick = !in_backtick,
-                '(' if !in_single
-                    && !in_double
-                    && !in_backtick
-                    && (paren_depth > 0 || prev_char == Some('$')) =>
-                {
-                    paren_depth += 1
-                }
-                ')' if !in_single && !in_double && !in_backtick && paren_depth > 0 => {
-                    paren_depth -= 1
-                }
-                '{' if !in_single && !in_double && !in_backtick => brace_depth += 1,
-                '}' if !in_single && !in_double && !in_backtick => {
-                    brace_depth -= 1;
-                    if brace_depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-
-            prev_char = Some(ch);
-        }
-    }
-
-    /// Check whether a mid-word `{...}` segment can stay attached to the current
-    /// word without crossing a top-level word boundary.
-    pub(in crate::parser) fn looks_like_mid_word_brace_segment(&self) -> bool {
-        const MAX_LOOKAHEAD: usize = 10_000;
-
-        let mut chars = self.lookahead_chars();
-        if chars.next() != Some('{') {
-            return false;
-        }
-
-        let mut brace_depth = 1;
-        let mut paren_depth = 0usize;
-        let mut escaped = false;
-        let mut in_single = false;
-        let mut in_double = false;
-        let mut in_backtick = false;
-        let mut prev_char = None;
-        let mut scanned = 0usize;
-
-        for ch in chars {
-            scanned += 1;
-            if scanned > MAX_LOOKAHEAD {
-                return false;
-            }
-
-            if !in_single
-                && !in_double
-                && !in_backtick
-                && !escaped
-                && brace_depth == 1
-                && paren_depth == 0
-                && matches!(ch, ' ' | '\t' | '\n' | ';' | '|' | '&' | '<' | '>')
-            {
-                return false;
-            }
-
-            if escaped {
-                escaped = false;
-                prev_char = Some(ch);
-                continue;
-            }
-
-            match ch {
-                '\\' => escaped = true,
-                '\'' if !in_double && !in_backtick => in_single = !in_single,
-                '"' if !in_single && !in_backtick => in_double = !in_double,
-                '`' if !in_single && !in_double => in_backtick = !in_backtick,
-                '(' if !in_single
-                    && !in_double
-                    && !in_backtick
-                    && (paren_depth > 0 || prev_char == Some('$')) =>
-                {
-                    paren_depth += 1
-                }
-                ')' if !in_single && !in_double && !in_backtick && paren_depth > 0 => {
-                    paren_depth -= 1
-                }
-                '{' if !in_single && !in_double && !in_backtick => brace_depth += 1,
-                '}' if !in_single && !in_double && !in_backtick => {
-                    brace_depth -= 1;
-                    if brace_depth == 0 {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-
-            prev_char = Some(ch);
-        }
-
-        false
-    }
-
     /// Check if { is followed by whitespace (brace group start)
     pub(in crate::parser) fn is_brace_group_start(&self) -> bool {
         let mut chars = self.lookahead_chars();
@@ -899,115 +694,28 @@ impl<'a> Lexer<'a> {
         matches!(chars.next(), Some(' ') | Some('\t') | Some('\n') | None)
     }
 
-    /// Check whether the text after an escaped `{` looks like a brace-expansion
-    /// surface that should stay attached to the current word, e.g. `\{a,b}`.
-    pub(in crate::parser) fn escaped_brace_sequence_looks_like_brace_expansion(&mut self) -> bool {
-        const MAX_LOOKAHEAD: usize = 10_000;
-        let brace_ccl_enabled = self.brace_ccl_enabled();
-
-        let mut chars = self.lookahead_chars();
-        let mut depth = 1;
-        let mut has_comma = false;
-        let mut has_dot_dot = false;
-        let mut prev_char = None;
-        let mut scanned = 0usize;
-
-        for ch in chars.by_ref() {
-            scanned += 1;
-            if scanned > MAX_LOOKAHEAD {
-                return false;
-            }
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return has_comma || has_dot_dot || (brace_ccl_enabled && scanned > 1);
-                    }
-                }
-                ',' if depth == 1 => has_comma = true,
-                '.' if prev_char == Some('.') && depth == 1 => has_dot_dot = true,
-                ' ' | '\t' | '\n' | ';' if depth == 1 => return false,
-                _ => {}
-            }
-            prev_char = Some(ch);
-        }
-
-        false
+    /// Whether a `}` right after a word ends that word, which only happens in zsh.
+    pub(in crate::parser) fn char_ends_brace_word(next: Option<char>) -> bool {
+        matches!(
+            next,
+            None | Some(' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | ')')
+        )
     }
 
-    pub(in crate::parser) fn brace_literal_starts_case_pattern_delimiter(&self) -> bool {
-        let mut chars = self.lookahead_chars();
-        if chars.next() != Some('{') {
+    /// zsh splits an unmatched trailing `}` off a word as a closing brace, except in assignments.
+    pub(in crate::parser) fn zsh_close_brace_ends_word(&mut self) -> bool {
+        if self.current_zsh_options().is_none()
+            || self.ignore_close_braces_enabled()
+            || !Self::char_ends_brace_word(self.second_char())
+        {
             return false;
         }
-        chars.next() == Some(')')
-    }
-
-    /// Read a {literal} pattern without comma/dot-dot as a word
-    pub(in crate::parser) fn read_brace_literal_word(&mut self) -> Option<LexedToken<'a>> {
-        let mut word = String::with_capacity(16);
-
-        if let Some('{') = self.peek_char() {
-            word.push('{');
-            self.advance();
-        } else {
-            return None;
-        }
-
-        self.consume_brace_word_body(&mut word);
-
-        while let Some(ch) = self.peek_char() {
-            if Self::is_word_char(ch) {
-                if self.reinject_buf.is_empty() {
-                    let chunk = self.cursor.eat_while(Self::is_word_char);
-                    word.push_str(chunk);
-                    self.advance_scanned_source_bytes(chunk.len());
-                } else {
-                    word.push(ch);
-                    self.advance();
-                }
-            } else {
-                break;
-            }
-        }
-
-        Some(LexedToken::owned_word(TokenKind::Word, word))
-    }
-
-    /// Read a brace expansion pattern as a word
-    pub(in crate::parser) fn read_brace_expansion_word(&mut self) -> Option<LexedToken<'a>> {
-        let mut word = String::with_capacity(16);
-
-        // Read the opening {
-        if let Some('{') = self.peek_char() {
-            word.push('{');
-            self.advance();
-        } else {
-            return None;
-        }
-
-        // Read until matching }
-        self.consume_brace_word_body(&mut word);
-
-        // Continue reading any suffix after the brace pattern
-        while let Some(ch) = self.peek_char() {
-            if Self::is_word_char(ch) || matches!(ch, '{' | '}') {
-                if ch == '{' {
-                    // Another brace pattern - include it
-                    word.push(ch);
-                    self.advance();
-                    self.consume_brace_word_body(&mut word);
-                } else {
-                    word.push(ch);
-                    self.advance();
-                }
-            } else {
-                break;
-            }
-        }
-
-        Some(LexedToken::owned_word(TokenKind::Word, word))
+        !self.reinject_buf.is_empty()
+            || !text_starts_with_assignment(
+                self.input
+                    .get(self.word_start_offset..self.offset)
+                    .unwrap_or_default(),
+            )
     }
 
     /// Peek ahead (without consuming) to see if `=(` starts an associative
@@ -1030,8 +738,10 @@ impl<'a> Lexer<'a> {
         false
     }
 
-    pub(in crate::parser) fn word_can_take_parenthesized_suffix(text: &str) -> bool {
-        text.ends_with(['@', '?', '*', '+', '!']) || Self::looks_like_zsh_glob_qualifier_base(text)
+    /// Extglob operators take a `(` in every dialect; glob qualifiers only exist in zsh.
+    pub(in crate::parser) fn word_can_take_parenthesized_suffix(&self, text: &str) -> bool {
+        text.ends_with(['@', '?', '*', '+', '!'])
+            || self.zsh_syntax_enabled() && Self::looks_like_zsh_glob_qualifier_base(text)
     }
 
     pub(in crate::parser) fn looks_like_zsh_alternative_glob_suffix(
@@ -1091,18 +801,110 @@ impl<'a> Lexer<'a> {
         matches!((chars.next(), chars.next()), (Some('('), Some(':')))
     }
 
+    /// Chars from the cursor through the `)` closing a zsh glob group already `open_depth` deep.
+    pub(in crate::parser) fn zsh_glob_group_char_len(
+        &mut self,
+        open_depth: usize,
+    ) -> Option<usize> {
+        if !self.zsh_bare_glob_groups_enabled() {
+            return None;
+        }
+        scan_zsh_glob_group_char_len(self.lookahead_chars(), open_depth)
+    }
+
+    pub(in crate::parser) fn read_zsh_glob_group_segment(
+        &mut self,
+        char_len: usize,
+    ) -> LexedWordSegment<'a> {
+        let start = self.current_position();
+        let mut text = (!self.reinject_buf.is_empty()).then(|| String::with_capacity(char_len));
+        for _ in 0..char_len {
+            let Some(ch) = self.advance() else {
+                break;
+            };
+            Self::push_capture_char(&mut text, ch);
+        }
+
+        let end = self.current_position();
+        let span = Some(Span::from_positions(start, end));
+        match text {
+            Some(text) => {
+                LexedWordSegment::owned_with_spans(LexedWordSegmentKind::Plain, text, span, span)
+            }
+            None => LexedWordSegment::borrowed_with_spans(
+                LexedWordSegmentKind::Plain,
+                &self.input[start.offset()..end.offset()],
+                span,
+                span,
+            ),
+        }
+    }
+
+    /// Re-reads a `(` or `((` token in zsh argument position as a glob-group word.
+    pub(in crate::parser) fn read_zsh_glob_group_word_after_open_paren(
+        &mut self,
+        start: Position,
+        open_depth: usize,
+    ) -> Option<LexedToken<'a>> {
+        if !self.zsh_bare_glob_groups_enabled() {
+            return None;
+        }
+        let body_offset = start.offset() + open_depth;
+        let group_len =
+            scan_zsh_glob_group_char_len(self.input.get(body_offset..)?.chars(), open_depth)?;
+        if !self.rewind_from_cursor_to_source_offset(body_offset) {
+            return None;
+        }
+        for _ in 0..open_depth {
+            self.open_parens.pop();
+        }
+        for _ in 0..group_len {
+            self.advance();
+        }
+
+        let token = match self.read_unquoted_segment(start) {
+            Ok(segment) => self.finish_segmented_word(LexedWord::from_segment(segment))?,
+            Err(error) => LexedToken::error(error),
+        };
+        let end = self.current_position();
+        Some(token.with_span(Span::from_positions(start, end)))
+    }
+
     pub(in crate::parser) fn lexed_word_can_take_parenthesized_suffix(
+        &self,
         word: &LexedWord<'_>,
     ) -> bool {
-        word.segments().any(|segment| {
-            matches!(
-                segment.kind(),
-                LexedWordSegmentKind::SingleQuoted
-                    | LexedWordSegmentKind::DollarSingleQuoted
-                    | LexedWordSegmentKind::DoubleQuoted
-                    | LexedWordSegmentKind::DollarDoubleQuoted
-            )
-        }) || Self::word_can_take_parenthesized_suffix(&word.joined_text())
+        self.zsh_syntax_enabled()
+            && word.segments().any(|segment| {
+                matches!(
+                    segment.kind(),
+                    LexedWordSegmentKind::SingleQuoted
+                        | LexedWordSegmentKind::DollarSingleQuoted
+                        | LexedWordSegmentKind::DoubleQuoted
+                        | LexedWordSegmentKind::DollarDoubleQuoted
+                )
+            })
+            || self.word_can_take_parenthesized_suffix(&word.joined_text())
+    }
+
+    /// Byte length of a zsh numeric range glob (`<->`, `<1-9>`) starting `skip` chars ahead.
+    pub(in crate::parser) fn zsh_numeric_range_len(&self, skip: usize) -> Option<usize> {
+        if !self.zsh_syntax_enabled() {
+            return None;
+        }
+        let mut chars = self.lookahead_chars().skip(skip);
+        if chars.next() != Some('<') {
+            return None;
+        }
+        zsh_numeric_range_body_len(chars).map(|len| len + 1)
+    }
+
+    pub(in crate::parser) fn lexed_word_has_zsh_numeric_range(&self, word: &LexedWord<'_>) -> bool {
+        self.zsh_syntax_enabled()
+            && word.segments().any(|segment| {
+                segment.kind() == LexedWordSegmentKind::Plain
+                    && text_has_zsh_numeric_range(segment.as_str())
+            })
     }
 
     pub(in crate::parser) fn looks_like_zsh_glob_qualifier_base(text: &str) -> bool {
@@ -1147,4 +949,136 @@ impl<'a> Lexer<'a> {
     pub(in crate::parser) fn is_plain_word_char(ch: char) -> bool {
         Self::is_word_char(ch) && !matches!(ch, '$' | '{' | '`' | '\\')
     }
+}
+
+/// Whitespace and `|` stay inside a zsh glob group; `;`, `&` and redirections invalidate it.
+fn scan_zsh_glob_group_char_len(
+    chars: impl Iterator<Item = char>,
+    open_depth: usize,
+) -> Option<usize> {
+    const MAX_LOOKAHEAD: usize = 10_000;
+
+    let mut chars = chars.take(MAX_LOOKAHEAD);
+    let mut count = 0usize;
+    let mut depth = open_depth;
+    if depth == 0 {
+        if chars.next() != Some('(') {
+            return None;
+        }
+        count = 1;
+        depth = 1;
+    }
+
+    let mut expansion_depth = 0usize;
+    let mut only_whitespace = true;
+    let mut prev_char = None;
+
+    while let Some(ch) = chars.next() {
+        count += 1;
+        match ch {
+            '\\' => {
+                chars.next()?;
+                count += 1;
+            }
+            '\'' => loop {
+                count += 1;
+                if chars.next()? == '\'' {
+                    break;
+                }
+            },
+            '"' | '`' => loop {
+                count += 1;
+                match chars.next()? {
+                    '\\' => {
+                        chars.next()?;
+                        count += 1;
+                    }
+                    close if close == ch => break,
+                    _ => {}
+                }
+            },
+            '(' | '{' if expansion_depth > 0 || prev_char == Some('$') => expansion_depth += 1,
+            ')' | '}' if expansion_depth > 0 => expansion_depth -= 1,
+            _ if expansion_depth > 0 => {}
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (!only_whitespace).then_some(count);
+                }
+            }
+            ';' | '&' | '>' => return None,
+            '<' => {
+                let mut saw_dash = false;
+                loop {
+                    count += 1;
+                    match chars.next()? {
+                        '0'..='9' => {}
+                        '-' if !saw_dash => saw_dash = true,
+                        '>' if saw_dash => break,
+                        _ => return None,
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        only_whitespace &= ch.is_whitespace();
+        prev_char = Some(ch);
+    }
+
+    None
+}
+
+/// Length of the `[0-9]*-[0-9]*>` body that follows the `<` of a zsh numeric range.
+fn zsh_numeric_range_body_len(chars: impl Iterator<Item = char>) -> Option<usize> {
+    let mut saw_hyphen = false;
+    for (index, ch) in chars.enumerate() {
+        match ch {
+            '0'..='9' => {}
+            '-' if !saw_hyphen => saw_hyphen = true,
+            '>' if saw_hyphen => return Some(index + 1),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Byte length of the zsh numeric range glob (`<->`, `<1-9>`) at the start of `text`.
+pub(in crate::parser) fn zsh_numeric_range_prefix_len(text: &str) -> Option<usize> {
+    let body = text.strip_prefix('<')?;
+    zsh_numeric_range_body_len(body.chars()).map(|len| len + 1)
+}
+
+pub(in crate::parser) fn text_ends_with_zsh_numeric_range(text: &str) -> bool {
+    text.rfind('<').is_some_and(|index| {
+        !text[..index].ends_with(['\\', '\x00'])
+            && zsh_numeric_range_body_len(text[index + 1..].chars()) == Some(text.len() - index - 1)
+    })
+}
+
+fn text_has_zsh_numeric_range(text: &str) -> bool {
+    text.match_indices('<').any(|(index, _)| {
+        !text[..index].ends_with(['\\', '\x00'])
+            && zsh_numeric_range_body_len(text[index + 1..].chars()).is_some()
+    })
+}
+
+pub(in crate::parser) fn text_starts_with_assignment(text: &str) -> bool {
+    let name_len = text
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    if name_len == 0 || text.as_bytes()[0].is_ascii_digit() {
+        return false;
+    }
+    let rest = &text[name_len..];
+    let rest = match rest.strip_prefix('[') {
+        Some(subscript) => match subscript.find(']') {
+            Some(close) => &subscript[close + 1..],
+            None => return false,
+        },
+        None => rest,
+    };
+    rest.starts_with('=') || rest.starts_with("+=")
 }

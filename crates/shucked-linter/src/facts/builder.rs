@@ -36,10 +36,11 @@ pub(crate) struct ArithmeticFactSummary {
 #[derive(Debug, Default)]
 pub(crate) struct HeredocFactSummary {
     pub(crate) unused_heredoc_spans: Vec<Span>,
-    pub(crate) heredoc_missing_end_spans: Vec<Span>,
+    pub(crate) heredoc_missing_end_facts: Vec<(Span, usize)>,
     pub(crate) heredoc_closer_not_alone_spans: Vec<Span>,
     pub(crate) misquoted_heredoc_close_spans: Vec<Span>,
     pub(crate) heredoc_end_space_spans: Vec<Span>,
+    pub(crate) heredoc_trailing_blank_closer_facts: Vec<(Span, Span)>,
     pub(crate) echo_here_doc_spans: Vec<Span>,
     pub(crate) spaced_tabstrip_close_spans: Vec<Span>,
 }
@@ -323,7 +324,13 @@ impl<'a, 'analysis> LinterFactsBuilder<'a, 'analysis> {
                 self.source,
                 &mut ifs_literal_backslash_assignment_value_spans,
             );
-            let normalized = command::normalize_command(visit.command, self.source);
+            let command_dialect = if matches!(self.shell, ShellDialect::Zsh) {
+                shucked_ast::CommandDialect::Zsh
+            } else {
+                shucked_ast::CommandDialect::Common
+            };
+            let normalized =
+                shucked_ast::normalize_command_in(visit.command, self.source, command_dialect);
             let command_start_offset = context.syntax_span().start.offset();
             let scope = context.scope();
             let command_shell_behavior =
@@ -886,8 +893,7 @@ impl<'a, 'analysis> LinterFactsBuilder<'a, 'analysis> {
             matches!(self.shell, ShellDialect::Bash) && pipefail_enabled_anywhere,
             &arithmetic_only_suppressed_subscript_spans,
         );
-        let heredoc_summary =
-            build_heredoc_fact_summary(&commands, locator, self.file.span.end.offset());
+        let heredoc_summary = build_heredoc_fact_summary(&commands, locator);
         let plus_equals_assignment_spans = build_plus_equals_assignment_spans(&commands);
         let literal_brace_spans = build_literal_brace_spans(
             &word_nodes,
@@ -1250,10 +1256,12 @@ impl<'a, 'analysis> LinterFactsBuilder<'a, 'analysis> {
                 backtick_double_escaped_parameter_spans,
                 dollar_question_after_command_spans,
                 unused_heredoc_spans: heredoc_summary.unused_heredoc_spans,
-                heredoc_missing_end_spans: heredoc_summary.heredoc_missing_end_spans,
+                heredoc_missing_end_facts: heredoc_summary.heredoc_missing_end_facts,
                 heredoc_closer_not_alone_spans: heredoc_summary.heredoc_closer_not_alone_spans,
                 misquoted_heredoc_close_spans: heredoc_summary.misquoted_heredoc_close_spans,
                 heredoc_end_space_spans: heredoc_summary.heredoc_end_space_spans,
+                heredoc_trailing_blank_closer_facts: heredoc_summary
+                    .heredoc_trailing_blank_closer_facts,
                 indented_heredoc_close_facts: OnceLock::new(),
                 echo_here_doc_spans: heredoc_summary.echo_here_doc_spans,
                 spaced_tabstrip_close_spans: heredoc_summary.spaced_tabstrip_close_spans,
@@ -1646,12 +1654,8 @@ pub(crate) fn build_linebreak_in_test_site(
     if last_arg_is_closing_bracket {
         return None;
     }
-    let insert_offset = linebreak_in_test_insert_offset(current_span, source)?;
-
     let between = source.get(current_span.end.offset()..next.span().start.offset())?;
-    if !between.chars().all(|char| matches!(char, ' ' | '\t')) {
-        return None;
-    }
+    let insert_offset = current_span.end.offset() + linebreak_in_test_insert_offset(between)?;
 
     let anchor_span = current
         .body_args()
@@ -1663,15 +1667,14 @@ pub(crate) fn build_linebreak_in_test_site(
     Some((anchor_span, insert_offset))
 }
 
-pub(crate) fn linebreak_in_test_insert_offset(span: Span, source: &str) -> Option<usize> {
-    let text = span.slice(source);
-    if text.ends_with("\r\n") {
-        Some(span.end.offset() - 2)
-    } else if text.ends_with('\n') {
-        Some(span.end.offset() - 1)
-    } else {
-        None
-    }
+pub(crate) fn linebreak_in_test_insert_offset(gap: &str) -> Option<usize> {
+    let is_blank = |text: &str| text.chars().all(|char| matches!(char, ' ' | '\t'));
+    let line_break = gap.find(['\r', '\n'])?;
+    let after = &gap[line_break..];
+    let after = after
+        .strip_prefix("\r\n")
+        .or_else(|| after.strip_prefix('\n'))?;
+    (is_blank(&gap[..line_break]) && is_blank(after)).then_some(line_break)
 }
 
 pub(crate) fn text_ranges_to_spans(ranges: &[TextRange], locator: Locator<'_>) -> Vec<Span> {
@@ -1784,27 +1787,28 @@ pub(crate) fn sort_and_dedup_case_pattern_expansions(
 
 #[cfg(test)]
 mod builder_tests {
-    use shucked_ast::{Position, Span};
-
     use super::linebreak_in_test_insert_offset;
 
     #[test]
     fn linebreak_in_test_insert_offset_targets_lf_newlines() {
-        let source = "if [ \"$x\" = y\n";
-        let span = Span::from_positions(Position::new(), Position::new().advanced_by(source));
+        let gap = " \n  ";
         let insert_offset =
-            linebreak_in_test_insert_offset(span, source).expect("expected LF insert offset");
+            linebreak_in_test_insert_offset(gap).expect("expected LF insert offset");
 
-        assert_eq!(&source[insert_offset..], "\n");
+        assert_eq!(&gap[insert_offset..], "\n  ");
     }
 
     #[test]
     fn linebreak_in_test_insert_offset_targets_crlf_newlines() {
-        let source = "if [ \"$x\" = y\r\n";
-        let span = Span::from_positions(Position::new(), Position::new().advanced_by(source));
+        let gap = "\r\n";
         let insert_offset =
-            linebreak_in_test_insert_offset(span, source).expect("expected CRLF insert offset");
+            linebreak_in_test_insert_offset(gap).expect("expected CRLF insert offset");
 
-        assert_eq!(&source[insert_offset..], "\r\n");
+        assert_eq!(&gap[insert_offset..], "\r\n");
+    }
+
+    #[test]
+    fn linebreak_in_test_insert_offset_rejects_blank_lines() {
+        assert_eq!(linebreak_in_test_insert_offset("\n\n"), None);
     }
 }

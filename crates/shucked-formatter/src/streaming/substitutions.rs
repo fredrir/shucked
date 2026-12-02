@@ -482,15 +482,27 @@ pub(super) fn normalize_literal_assignment_command_substitution_pipelines(
 ) -> String {
     let mut output = String::with_capacity(text.len());
     let mut indent_next = false;
+    let mut continues_after_quoted_line = false;
     let mut changed = false;
+    let quoted_lines = rendered_lines_starting_inside_quotes(text);
+    let mut line_index = 0usize;
     let mut rest = text;
 
     while !rest.is_empty() {
         let (line, next, had_newline) = split_first_line(rest);
+        let starts_quoted = line_index
+            .checked_sub(1)
+            .and_then(|index| quoted_lines.get(index))
+            .copied()
+            .unwrap_or(false);
+        let next_starts_quoted = quoted_lines.get(line_index).copied().unwrap_or(false);
+        line_index += 1;
 
         let trimmed_start = line.trim_start_matches([' ', '\t']);
         let is_continuation_comment = indent_next && trimmed_start.starts_with('#');
-        let indent_line = indent_next && !line.trim_matches([' ', '\t', '\r']).is_empty();
+        let indent_line = (indent_next || continues_after_quoted_line)
+            && !starts_quoted
+            && !line.trim_matches([' ', '\t', '\r']).is_empty();
 
         if indent_line {
             output.push_str(continuation_indent);
@@ -506,6 +518,10 @@ pub(super) fn normalize_literal_assignment_command_substitution_pipelines(
         }
 
         let line_to_check = if indent_line { trimmed_start } else { line };
+        // Arguments continued after a string that spans lines have no layout indent of their own.
+        continues_after_quoted_line = !next_starts_quoted
+            && (starts_quoted || continues_after_quoted_line)
+            && line_without_continuation_backslash(line_to_check).is_some();
         indent_next = if is_continuation_comment {
             true
         } else if indent_next {
@@ -556,6 +572,9 @@ pub(super) fn conditional_expr_contains_command_substitution(expression: &Condit
         }
         ConditionalExpr::Pattern(pattern) => pattern_contains_command_substitution(pattern),
         ConditionalExpr::VarRef(_) => false,
+        ConditionalExpr::Module(expr) => std::iter::once(&expr.name)
+            .chain(&expr.operands)
+            .any(word_contains_command_substitution),
     }
 }
 
@@ -590,6 +609,20 @@ pub(super) fn word_contains_command_substitution(word: &Word) -> bool {
 
 pub(super) fn word_contains_process_substitution(word: &Word) -> bool {
     word_contains_substitution(word, WordSubstitutionKind::Process)
+}
+
+/// Line breaks in a word written from source keep their source layout unless a substitution re-renders them.
+fn word_has_multiline_direct_substitution(word: &Word, source: &str) -> bool {
+    fn parts_have(parts: &[shucked_ast::WordPartNode], source: &str) -> bool {
+        parts.iter().any(|part| match &part.kind {
+            WordPart::CommandSubstitution { .. } | WordPart::ProcessSubstitution { .. } => {
+                part.span.slice(source).contains('\n')
+            }
+            WordPart::DoubleQuoted { parts, .. } => parts_have(parts, source),
+            _ => false,
+        })
+    }
+    parts_have(&word.parts, source)
 }
 
 pub(super) fn word_source_has_shell_substitution(word: &Word, source: &str) -> bool {
@@ -690,11 +723,22 @@ where
             self.line_indent_column()
         };
         let mut active_heredoc: Option<RenderedHeredocTail> = None;
+        let quoted_lines = rendered_lines_starting_inside_quotes(text);
+        let mut line_index = 0usize;
         let mut remaining = text;
         while !remaining.is_empty() {
             let (line, next, had_newline) = split_first_line(remaining);
+            let starts_inside_quotes = line_index
+                .checked_sub(1)
+                .and_then(|index| quoted_lines.get(index))
+                .copied()
+                .unwrap_or(false);
+            line_index += 1;
 
-            if let Some(heredoc) = active_heredoc.as_ref() {
+            if starts_inside_quotes {
+                self.push_output_str(line);
+                self.writer.set_line_start(false);
+            } else if let Some(heredoc) = active_heredoc.as_ref() {
                 if heredoc.strip_tabs {
                     if self.line_start() && !line.is_empty() {
                         self.write_indent_to_column(base_indent_column);
@@ -748,8 +792,16 @@ where
         let mut next_block_line_aligns_with_command_continuation = false;
         let mut command_continuation_active = false;
         let mut pipeline_quote_state = RawLineQuoteState::default();
+        let quoted_lines = rendered_lines_starting_inside_quotes(text);
+        let mut line_index = 0usize;
         let mut remaining = text;
         while !remaining.is_empty() {
+            let starts_inside_quotes = line_index
+                .checked_sub(1)
+                .and_then(|index| quoted_lines.get(index))
+                .copied()
+                .unwrap_or(false);
+            line_index += 1;
             let line_started_as_command_continuation = command_continuation_active;
             let pipeline_indent_column = next_pipeline_indent_column;
             let closes_block_command_substitution = starts_with_block_command_substitution
@@ -758,14 +810,16 @@ where
                 && remaining.lines().next().is_some_and(|line| {
                     rendered_line_indent_column(line, self.options()) >= base_indent_column
                 });
-            let pipeline_stage_indent = self.line_start()
+            let pipeline_stage_indent = !starts_inside_quotes
+                && self.line_start()
                 && !remaining.starts_with('\n')
                 && pipeline_indent_column.is_some()
                 && !closes_block_command_substitution
                 && !remaining
                     .trim_start_matches([' ', '\t', '\r'])
                     .starts_with('\n');
-            let add_context_indent = self.line_start()
+            let add_context_indent = !starts_inside_quotes
+                && self.line_start()
                 && !remaining.starts_with('\n')
                 && !pipeline_stage_indent
                 && !close_line_has_context_indent
@@ -790,7 +844,8 @@ where
             };
             if had_newline {
                 let adjusted_block_pipeline_stage;
-                let line = if starts_with_block_command_substitution
+                let line = if !starts_inside_quotes
+                    && starts_with_block_command_substitution
                     && next_block_line_is_pipeline_stage
                     && next_block_line_aligns_with_command_continuation
                     && !pipeline_stage_indent
@@ -898,16 +953,27 @@ where
         mode: HeredocTailTextMode,
     ) {
         let mut active_heredoc: Option<RenderedHeredocTail> = None;
+        let quoted_lines = rendered_lines_starting_inside_quotes(text);
+        let mut line_index = 0usize;
         let mut rest = text;
 
         while !rest.is_empty() {
             let (line, next, had_newline) = split_first_line(rest);
+            let starts_inside_quotes = line_index
+                .checked_sub(1)
+                .and_then(|index| quoted_lines.get(index))
+                .copied()
+                .unwrap_or(false);
+            line_index += 1;
 
             if let Some(heredoc) = active_heredoc.as_ref() {
                 self.write_verbatim(heredoc.body_line(line));
                 if heredoc.closes(line) {
                     active_heredoc = None;
                 }
+            } else if starts_inside_quotes {
+                self.push_output_str(line);
+                self.writer.set_line_start(false);
             } else {
                 let heredoc = rendered_heredoc_tail_start(line);
                 let normalized = heredoc
@@ -984,6 +1050,13 @@ where
         }
 
         if has_newline
+            && rendered == word.span.slice(self.source())
+            && !word_has_multiline_direct_substitution(word, self.source())
+        {
+            return RenderedFragment::RenderedShellText(Cow::Borrowed(rendered));
+        }
+
+        if has_newline
             && (word_is_quoted_formattable_command_substitution_only_with_facts(word, self.facts())
                 || word_contains_process_substitution(word))
         {
@@ -1053,6 +1126,14 @@ where
                 text: Cow::Borrowed(rendered),
                 assignment_context: true,
             };
+        }
+
+        if has_newline
+            && rendered == assignment.span.slice(self.source())
+            && let AssignmentValue::Scalar(word) = &assignment.value
+            && !word_has_multiline_direct_substitution(word, self.source())
+        {
+            return RenderedFragment::RenderedShellText(Cow::Borrowed(rendered));
         }
 
         if has_newline
@@ -1135,7 +1216,8 @@ where
     pub(super) fn write_pattern(&mut self, pattern: &Pattern) {
         let mut scratch = self.take_scratch_buffer();
         render_pattern_syntax_to_buf(pattern, self.render_context(), &mut scratch);
-        self.write_text(&scratch);
+        // A line break inside a pattern belongs to it, so indentation there would split the pattern.
+        self.write_rendered_shell_text(&scratch);
         self.restore_scratch_buffer(scratch);
     }
 
@@ -1145,7 +1227,7 @@ where
         if case_item_pattern_close_paren_on_own_line(item, self.source(), self.source_map()) {
             trim_trailing_pattern_line_continuation(&mut scratch);
         }
-        self.write_text(&scratch);
+        self.write_rendered_shell_text(&scratch);
         self.restore_scratch_buffer(scratch);
     }
 
@@ -1316,6 +1398,9 @@ where
             }
 
             let trimmed = line.trim_start_matches([' ', '\t']).trim_end_matches('\r');
+            if trimmed.is_empty() {
+                continue;
+            }
             if trimmed.starts_with(')') {
                 self.write_text(trimmed);
             } else {

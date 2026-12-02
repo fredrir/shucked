@@ -223,10 +223,6 @@ impl<'a> LexedWord<'a> {
         Self::from_segment(LexedWordSegment::borrowed(kind, text, span))
     }
 
-    fn owned(kind: LexedWordSegmentKind, text: String) -> Self {
-        Self::from_segment(LexedWordSegment::owned(kind, text))
-    }
-
     fn push_segment(&mut self, segment: LexedWordSegment<'a>) {
         self.trailing_segments.push(segment);
     }
@@ -260,6 +256,14 @@ impl<'a> LexedWord<'a> {
     fn has_cooked_text(&self) -> bool {
         self.segments()
             .any(|segment| matches!(segment.text, TokenText::Owned(_)))
+    }
+
+    fn ends_with_plain_char(&self, ch: char) -> bool {
+        let last = self
+            .trailing_segments
+            .last()
+            .unwrap_or(&self.primary_segment);
+        last.kind == LexedWordSegmentKind::Plain && last.as_str().ends_with(ch)
     }
 
     fn rebased(mut self, base: Position) -> Self {
@@ -306,6 +310,8 @@ pub(crate) enum LexerErrorKind {
     SingleQuote,
     /// Unterminated double-quoted string.
     DoubleQuote,
+    /// Unterminated `${...}` parameter expansion.
+    ParameterExpansion,
 }
 
 impl LexerErrorKind {
@@ -316,6 +322,7 @@ impl LexerErrorKind {
             Self::BacktickSubstitution => "unterminated backtick substitution",
             Self::SingleQuote => "unterminated single quote",
             Self::DoubleQuote => "unterminated double quote",
+            Self::ParameterExpansion => "unterminated parameter expansion",
         }
     }
 }
@@ -395,10 +402,6 @@ impl<'a> LexedToken<'a> {
             kind,
             LexedWord::borrowed(Self::word_segment_kind(kind), text, text_span),
         )
-    }
-
-    fn owned_word(kind: TokenKind, text: String) -> Self {
-        Self::with_word_payload(kind, LexedWord::owned(Self::word_segment_kind(kind), text))
     }
 
     fn comment() -> Self {
@@ -569,6 +572,8 @@ pub(crate) struct HeredocRead {
     pub content: String,
     /// Source span covering the heredoc body content.
     pub content_span: Span,
+    /// Whether a terminator line ended the body before the input ran out.
+    pub terminated: bool,
 }
 
 /// Maximum nesting depth for command substitution in the lexer.
@@ -749,8 +754,82 @@ pub struct Lexer<'a> {
     initial_zsh_options: Option<ZshOptionState>,
     zsh_timeline: Option<Arc<ZshOptionTimeline>>,
     zsh_timeline_index: usize,
+    open_parens: ParenStack,
+    /// Source offset just past the last `(` token, and whether a `#` there is word text.
+    opened_paren: Option<(usize, bool)>,
+    /// Source offset just past the last `)` or `))` token, and whether a `#` there is word text.
+    closed_paren: Option<(usize, bool)>,
+    /// The parser marks source-scanned pattern text up to this offset, where `)#` is a glob operator.
+    pattern_text_end: usize,
+    /// Source offset where the token being read started.
+    word_start_offset: usize,
+    /// Unmatched unquoted `{` seen so far in the word being read.
+    word_brace_depth: usize,
     #[cfg(feature = "benchmarking")]
     benchmark_counters: Option<LexerBenchmarkCounters>,
+}
+
+/// How an open `(` token behaves once it closes, and what parens opened inside it are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParenKind {
+    /// Subshell, function or arithmetic parens: `#` after the close starts a comment.
+    Command,
+    /// Process substitution or bash `name=(...)`: `#` after the close stays word text.
+    WordText,
+    /// zsh `name=(...)` body: parens inside are glob groups, `#` after the close is a comment.
+    ZshArrayBody,
+    /// zsh glob group: `#` after the close is the repetition operator.
+    GlobGroup,
+}
+
+/// Open `(` tokens, innermost in the lowest bits.
+#[derive(Clone, Copy, Debug, Default)]
+struct ParenStack {
+    hash_is_word_bits: u64,
+    inner_groups_bits: u64,
+    depth: u32,
+}
+
+impl ParenStack {
+    fn is_empty(&self) -> bool {
+        self.depth == 0
+    }
+
+    fn inner_parens_are_groups(&self) -> bool {
+        self.depth > 0 && self.depth <= u64::BITS && self.inner_groups_bits & 1 == 1
+    }
+
+    /// Pushes a paren and returns its effective kind, since parens inside groups are groups too.
+    fn push(&mut self, kind: ParenKind) -> ParenKind {
+        let kind = if self.inner_parens_are_groups() {
+            ParenKind::GlobGroup
+        } else {
+            kind
+        };
+        if self.depth < u64::BITS {
+            let hash_is_word = matches!(kind, ParenKind::WordText | ParenKind::GlobGroup);
+            let inner_groups = matches!(kind, ParenKind::ZshArrayBody | ParenKind::GlobGroup);
+            self.hash_is_word_bits = (self.hash_is_word_bits << 1) | u64::from(hash_is_word);
+            self.inner_groups_bits = (self.inner_groups_bits << 1) | u64::from(inner_groups);
+        }
+        self.depth = self.depth.saturating_add(1);
+        kind
+    }
+
+    /// Pops the innermost paren and reports whether `#` right after its close is word text.
+    fn pop(&mut self) -> bool {
+        let Some(depth) = self.depth.checked_sub(1) else {
+            return false;
+        };
+        self.depth = depth;
+        if depth >= u64::BITS {
+            return false;
+        }
+        let hash_is_word = self.hash_is_word_bits & 1 == 1;
+        self.hash_is_word_bits >>= 1;
+        self.inner_groups_bits >>= 1;
+        hash_is_word
+    }
 }
 
 mod cursor;
@@ -759,11 +838,13 @@ mod quotes;
 mod substitutions;
 mod tokens;
 mod word;
+pub(in crate::parser) use word::{text_ends_with_zsh_numeric_range, text_starts_with_assignment};
 
 pub(super) use heredoc::heredoc_line_matches_delimiter;
 pub(super) use substitutions::{
     line_has_unclosed_double_paren, scan_command_substitution_body_len,
     scan_command_substitution_body_len_inner,
 };
+pub(super) use word::zsh_numeric_range_prefix_len;
 #[cfg(test)]
 mod tests;

@@ -85,6 +85,37 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Where `text` ends in the source from `start`, counting any `\<newline>` inside it.
+    fn source_end_of(&self, start: Position, text: &str) -> Position {
+        let rest = self.input.get(start.offset()..).unwrap_or_default();
+        if rest.starts_with(text) {
+            return start.advanced_by(text);
+        }
+        match Self::joined_prefix_len(rest, text) {
+            Some(len) => start.advanced_by(&rest[..len]),
+            None => start.advanced_by(text),
+        }
+    }
+
+    fn skip_source_continuations(&self, start: Position) -> Position {
+        let rest = self.input.get(start.offset()..).unwrap_or_default();
+        let continuations = rest.len() - rest.trim_start_matches("\\\n").len();
+        start.advanced_by(&rest[..continuations])
+    }
+
+    /// Length of the source prefix that spells `text` once `\<newline>` pairs are removed.
+    pub(in crate::parser) fn joined_prefix_len(source: &str, text: &str) -> Option<usize> {
+        let mut len = 0;
+        for ch in text.chars() {
+            len += source[len..].len() - source[len..].trim_start_matches("\\\n").len();
+            if !source[len..].starts_with(ch) {
+                return None;
+            }
+            len += ch.len_utf8();
+        }
+        Some(len)
+    }
+
     pub(in crate::parser) fn parameter_var_ref(
         &self,
         part_start: Position,
@@ -93,8 +124,8 @@ impl<'a> Parser<'a> {
         subscript: Option<Subscript>,
         part_end: Position,
     ) -> VarRef {
-        let name_start = part_start.advanced_by(prefix);
-        let name_span = Span::from_positions(name_start, name_start.advanced_by(name));
+        let name_start = self.skip_source_continuations(self.source_end_of(part_start, prefix));
+        let name_span = Span::from_positions(name_start, self.source_end_of(name_start, name));
         self.var_ref(
             Name::from(name),
             name_span,

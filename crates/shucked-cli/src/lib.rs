@@ -15,6 +15,7 @@ mod commands;
 #[doc(hidden)]
 pub mod config_docs;
 mod format_settings;
+mod project_config;
 #[doc(hidden)]
 pub mod shellcheck_compat;
 #[doc(hidden)]

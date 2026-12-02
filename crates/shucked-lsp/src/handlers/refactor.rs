@@ -2,8 +2,8 @@
 
 use lsp_types as types;
 use shucked_ast::{
-    Assignment, AssignmentValue, Command, CompoundCommand, SimpleCommand, Span, Stmt, StmtSeq,
-    TextRange, TextSize, Word, WordPart,
+    Assignment, AssignmentValue, BraceGroupCommand, Command, CompoundCommand, SimpleCommand, Span,
+    Stmt, StmtSeq, SubshellCommand, TextRange, TextSize, Word, WordPart,
 };
 use shucked_semantic::{AssignmentValueOrigin, BindingOrigin, EditorOccurrenceKind, ScopeKind};
 
@@ -703,96 +703,87 @@ fn span_contains_offset(span: Span, offset: usize) -> bool {
 }
 
 fn find_innermost_enclosing_stmt(seq: &StmtSeq, start: usize, end: usize) -> Option<&Stmt> {
-    for stmt in &seq.stmts {
-        if stmt.span.start.offset() <= start && end <= stmt.span.end.offset() {
-            // Check if there is an even more deeply nested statement
-            match &stmt.command {
-                Command::Compound(compound) => match compound {
-                    CompoundCommand::If(if_cmd) => {
-                        if let Some(inner) =
-                            find_innermost_enclosing_stmt(&if_cmd.condition, start, end)
-                        {
-                            return Some(inner);
-                        }
-                        if let Some(inner) =
-                            find_innermost_enclosing_stmt(&if_cmd.then_branch, start, end)
-                        {
-                            return Some(inner);
-                        }
-                        for (c, b) in &if_cmd.elif_branches {
-                            if let Some(inner) = find_innermost_enclosing_stmt(c, start, end) {
-                                return Some(inner);
-                            }
-                            if let Some(inner) = find_innermost_enclosing_stmt(b, start, end) {
-                                return Some(inner);
-                            }
-                        }
-                        if let Some(else_branch) = &if_cmd.else_branch
-                            && let Some(inner) =
-                                find_innermost_enclosing_stmt(else_branch, start, end)
-                        {
-                            return Some(inner);
-                        }
-                    }
-                    CompoundCommand::For(for_cmd) => {
-                        if let Some(inner) =
-                            find_innermost_enclosing_stmt(&for_cmd.body, start, end)
-                        {
-                            return Some(inner);
-                        }
-                    }
-                    CompoundCommand::While(while_cmd) => {
-                        if let Some(inner) =
-                            find_innermost_enclosing_stmt(&while_cmd.condition, start, end)
-                        {
-                            return Some(inner);
-                        }
-                        if let Some(inner) =
-                            find_innermost_enclosing_stmt(&while_cmd.body, start, end)
-                        {
-                            return Some(inner);
-                        }
-                    }
-                    CompoundCommand::Until(until_cmd) => {
-                        if let Some(inner) =
-                            find_innermost_enclosing_stmt(&until_cmd.condition, start, end)
-                        {
-                            return Some(inner);
-                        }
-                        if let Some(inner) =
-                            find_innermost_enclosing_stmt(&until_cmd.body, start, end)
-                        {
-                            return Some(inner);
-                        }
-                    }
-                    CompoundCommand::Subshell(sub) | CompoundCommand::BraceGroup(sub) => {
-                        if let Some(inner) = find_innermost_enclosing_stmt(sub, start, end) {
-                            return Some(inner);
-                        }
-                    }
-                    _ => {}
-                },
-                Command::Binary(bin) => {
-                    if bin.left.span.start.offset() <= start && end <= bin.left.span.end.offset() {
-                        return Some(&bin.left);
-                    }
-                    if bin.right.span.start.offset() <= start && end <= bin.right.span.end.offset()
-                    {
-                        return Some(&bin.right);
-                    }
-                }
-                Command::Function(func) => {
-                    if func.body.span.start.offset() <= start && end <= func.body.span.end.offset()
-                    {
-                        return Some(&func.body);
-                    }
-                }
-                _ => {}
-            }
-            return Some(stmt);
-        }
+    seq.stmts
+        .iter()
+        .find_map(|stmt| find_innermost_stmt_within(stmt, start, end))
+}
+
+fn find_innermost_stmt_within(stmt: &Stmt, start: usize, end: usize) -> Option<&Stmt> {
+    if stmt.span.start.offset() > start || end > stmt.span.end.offset() {
+        return None;
     }
-    None
+    // Check if there is an even more deeply nested statement
+    match &stmt.command {
+        Command::Compound(compound) => match compound {
+            CompoundCommand::If(if_cmd) => {
+                if let Some(inner) = find_innermost_enclosing_stmt(&if_cmd.condition, start, end) {
+                    return Some(inner);
+                }
+                if let Some(inner) = find_innermost_enclosing_stmt(&if_cmd.then_branch, start, end)
+                {
+                    return Some(inner);
+                }
+                for (c, b) in &if_cmd.elif_branches {
+                    if let Some(inner) = find_innermost_enclosing_stmt(c, start, end) {
+                        return Some(inner);
+                    }
+                    if let Some(inner) = find_innermost_enclosing_stmt(b, start, end) {
+                        return Some(inner);
+                    }
+                }
+                if let Some(else_branch) = &if_cmd.else_branch
+                    && let Some(inner) = find_innermost_enclosing_stmt(else_branch, start, end)
+                {
+                    return Some(inner);
+                }
+            }
+            CompoundCommand::For(for_cmd) => {
+                if let Some(inner) = find_innermost_enclosing_stmt(&for_cmd.body, start, end) {
+                    return Some(inner);
+                }
+            }
+            CompoundCommand::While(while_cmd) => {
+                if let Some(inner) = find_innermost_enclosing_stmt(&while_cmd.condition, start, end)
+                {
+                    return Some(inner);
+                }
+                if let Some(inner) = find_innermost_enclosing_stmt(&while_cmd.body, start, end) {
+                    return Some(inner);
+                }
+            }
+            CompoundCommand::Until(until_cmd) => {
+                if let Some(inner) = find_innermost_enclosing_stmt(&until_cmd.condition, start, end)
+                {
+                    return Some(inner);
+                }
+                if let Some(inner) = find_innermost_enclosing_stmt(&until_cmd.body, start, end) {
+                    return Some(inner);
+                }
+            }
+            CompoundCommand::Subshell(SubshellCommand { body: sub, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body: sub, .. }) => {
+                if let Some(inner) = find_innermost_enclosing_stmt(sub, start, end) {
+                    return Some(inner);
+                }
+            }
+            _ => {}
+        },
+        Command::Binary(bin) => {
+            if bin.left.span.start.offset() <= start && end <= bin.left.span.end.offset() {
+                return Some(&bin.left);
+            }
+            if bin.right.span.start.offset() <= start && end <= bin.right.span.end.offset() {
+                return Some(&bin.right);
+            }
+        }
+        Command::Function(func) => {
+            if let Some(inner) = find_innermost_stmt_within(&func.body, start, end) {
+                return Some(inner);
+            }
+        }
+        _ => {}
+    }
+    Some(stmt)
 }
 
 fn find_assignment_and_stmt(seq: &StmtSeq, target_span: Span) -> Option<(&Assignment, &Stmt)> {
@@ -828,7 +819,8 @@ fn find_assignment_and_stmt(seq: &StmtSeq, target_span: Span) -> Option<(&Assign
                         return Some(res);
                     }
                 }
-                CompoundCommand::Subshell(sub) | CompoundCommand::BraceGroup(sub) => {
+                CompoundCommand::Subshell(SubshellCommand { body: sub, .. })
+                | CompoundCommand::BraceGroup(BraceGroupCommand { body: sub, .. }) => {
                     if let Some(res) = find_assignment_and_stmt(sub, target_span) {
                         return Some(res);
                     }
@@ -910,7 +902,8 @@ fn find_simple_command_at_offset(seq: &StmtSeq, offset: usize) -> Option<&Simple
                         return Some(cmd);
                     }
                 }
-                CompoundCommand::Subshell(sub) | CompoundCommand::BraceGroup(sub) => {
+                CompoundCommand::Subshell(SubshellCommand { body: sub, .. })
+                | CompoundCommand::BraceGroup(BraceGroupCommand { body: sub, .. }) => {
                     if let Some(cmd) = find_simple_command_at_offset(sub, offset) {
                         return Some(cmd);
                     }
@@ -979,7 +972,8 @@ fn find_covered_stmts(seq: &StmtSeq, start: usize, end: usize) -> Vec<&Stmt> {
                         return sub;
                     }
                 }
-                CompoundCommand::Subshell(sub) | CompoundCommand::BraceGroup(sub) => {
+                CompoundCommand::Subshell(SubshellCommand { body: sub, .. })
+                | CompoundCommand::BraceGroup(BraceGroupCommand { body: sub, .. }) => {
                     let res = find_covered_stmts(sub, start, end);
                     if !res.is_empty() {
                         return res;
@@ -1023,7 +1017,8 @@ fn visit_words_in_stmt<F: FnMut(&Word)>(stmt: &Stmt, f: &mut F) {
                     visit_words_in_stmt_seq(else_branch, f);
                 }
             }
-            CompoundCommand::Subshell(sub) | CompoundCommand::BraceGroup(sub) => {
+            CompoundCommand::Subshell(SubshellCommand { body: sub, .. })
+            | CompoundCommand::BraceGroup(BraceGroupCommand { body: sub, .. }) => {
                 visit_words_in_stmt_seq(sub, f);
             }
             _ => {}

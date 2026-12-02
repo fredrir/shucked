@@ -177,7 +177,7 @@ if [[ $actual == $unknown ]]; then :; fi
 if [[ 0 = ${+ICE[nocompletions]} ]]; then :; fi
 if [[ ${+left} == ${+right} ]]; then :; fi
 if [[ 1 = ${+1} ]]; then :; fi
-if [[ 1 = ${+?} ]]; then :; fi
+if [[ 1 = $+ICE[nocompletions] ]]; then :; fi
 if [[ $actual == $unknown ]]; then :; fi
 ";
         let diagnostics = test_snippet(

@@ -33,6 +33,7 @@ pub(super) struct DialectFeatures {
     pub(super) zsh_always: bool,
     pub(super) zsh_background_operators: bool,
     pub(super) zsh_glob_qualifiers: bool,
+    pub(super) zsh_empty_bodies: bool,
 }
 
 impl ShellDialect {
@@ -66,6 +67,7 @@ impl ShellDialect {
                 zsh_always: false,
                 zsh_background_operators: false,
                 zsh_glob_qualifiers: false,
+                zsh_empty_bodies: false,
             },
             Self::Mksh => DialectFeatures {
                 double_bracket: true,
@@ -81,6 +83,7 @@ impl ShellDialect {
                 zsh_always: false,
                 zsh_background_operators: false,
                 zsh_glob_qualifiers: false,
+                zsh_empty_bodies: false,
             },
             Self::Bash => DialectFeatures {
                 double_bracket: true,
@@ -96,6 +99,7 @@ impl ShellDialect {
                 zsh_always: false,
                 zsh_background_operators: false,
                 zsh_glob_qualifiers: false,
+                zsh_empty_bodies: false,
             },
             Self::Zsh => DialectFeatures {
                 double_bracket: true,
@@ -111,6 +115,7 @@ impl ShellDialect {
                 zsh_always: true,
                 zsh_background_operators: true,
                 zsh_glob_qualifiers: true,
+                zsh_empty_bodies: true,
             },
         }
     }

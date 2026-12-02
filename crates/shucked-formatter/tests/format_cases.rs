@@ -364,6 +364,10 @@ default_format_cases! {
 }
 
 bash_unchanged_ast_cases! {
+    keeps_comments_inside_multiline_conditional_commands:
+        "if [[ -n $a ||\n\t# fallback\n\t-n $b ]]; then\n\tx\nfi\n[[ $c &&\n\t# required\n\t$d ]] && y\n";
+    keeps_comments_between_operator_and_grouped_operand:
+        "a &&\n\t# grouped\n\t{ b; }\n";
     multiline_if_conditions_do_not_capture_later_body_comments:
         "f() {\n\tif\n\t\t[[ -n \"${GEM_HOME:-}\" ]]\n\tthen\n\t\tcase \"$PATH:\" in\n\t\t$GEM_HOME/bin:*) true ;; # all fine\n\t\t*)\n\t\t\t# body note\n\t\t\twarn\n\t\t\t;;\n\t\tesac\n\tfi\n}\n\n# marker\ng() { :; }\n";
 }
@@ -945,10 +949,7 @@ bash_unchanged_ast_cases! {
 default_format_ast_cases! {
     preserves_parameter_replacements_and_slice_offsets:
         "if [ \"$package_url\" != \"${package_url/\\#}\" ]; then\n  echo \"${arg:$index:1}\"\n  local fetch_args=(\"$package_name\" \"${@:1:$package_type_nargs}\")\n  local y=${charmap:$((RANDOM%${#charmap})):1}\n  for arg in \"${@:$(( $package_type_nargs + 1 ))}\"; do\n    echo \"$arg\"\n  done\nfi\n"
-        => "if [ \"$package_url\" != \"${package_url/\\#/}\" ]; then\n\techo \"${arg:$index:1}\"\n\tlocal fetch_args=(\"$package_name\" \"${@:1:$package_type_nargs}\")\n\tlocal y=${charmap:$((RANDOM % ${#charmap})):1}\n\tfor arg in \"${@:$(($package_type_nargs + 1))}\"; do\n\t\techo \"$arg\"\n\tdone\nfi\n";
-    preserves_replacement_patterns_that_need_raw_delimiters:
-        "title=\"${title//\\\"}\"\nlocal profile=\"${1// }\"\n"
-        => "title=\"${title//\\\"/}\"\nlocal profile=\"${1// /}\"\n";
+        => "if [ \"$package_url\" != \"${package_url/\\#}\" ]; then\n\techo \"${arg:$index:1}\"\n\tlocal fetch_args=(\"$package_name\" \"${@:1:$package_type_nargs}\")\n\tlocal y=${charmap:$((RANDOM % ${#charmap})):1}\n\tfor arg in \"${@:$(($package_type_nargs + 1))}\"; do\n\t\techo \"$arg\"\n\tdone\nfi\n";
 }
 
 default_unchanged_ast_cases! {
@@ -958,15 +959,20 @@ default_unchanged_ast_cases! {
         "echo '${v/pat}'\n";
     preserves_single_quoted_parameter_operand_command_literals:
         "value=${value:-'$(cmd 2>/dev/null||true)'}\n";
+    keeps_array_subscript_spacing_that_may_be_an_associative_key:
+        "prev=\"${COMP_WORDS[COMP_CWORD - 1]}\"\nsource \"${_files[_file - __array_offset]}\"\ncolor=${AVAILABLE_COLORS[$RANDOM % ${#AVAILABLE_COLORS[@]}]}\n((x = arr[i + 1]))\n";
+    keeps_parenthesized_array_subscripts:
+        "echo ${arr[(($i+1))]}\necho ${arr[((i+1))]}\necho ${arr[(i+1)]}\necho ${arr[($i+1)]}\necho ${arr[$i+1]}\n";
+    keeps_empty_replacements_without_a_final_delimiter:
+        "title=\"${title//\\\"}\"\nlocal profile=\"${1// }\"\nk=${!ref[@]//[a-f]}\nw=\"${word//\\\\}\"\n";
+    keeps_replacements_that_end_in_escaped_quotes:
+        "playlist=\"${playlist//\\\\\"/\\\\\\\\\"}\"\nplaylist=\"${playlist//'/\\\\'}\"\n";
 }
 
 default_format_ast_cases! {
-    inserts_empty_replacement_delimiter_after_escaped_quote_replacements:
-        "playlist=\"${playlist//\\\\\"/\\\\\\\\\"}\"\nplaylist=\"${playlist//'/\\\\'}\"\n"
-        => "playlist=\"${playlist//\\\\\"/\\\\\\\\\"/}\"\nplaylist=\"${playlist//'/\\\\'/}\"\n";
-    indents_multiline_parameter_replacement_payloads:
+    keeps_multiline_parameter_replacement_payloads:
         "f() {\n  value=${value//nl/\nX${padding}}\n}\n"
-        => "f() {\n\tvalue=${value//nl/\n\tX${padding}}\n}\n";
+        => "f() {\n\tvalue=${value//nl/\nX${padding}}\n}\n";
     preserves_negative_parameter_slice_offset_spacing:
         "if [ \"${filename: -5}\" != .orig ]; then\n  echo no\nfi\n"
         => "if [ \"${filename: -5}\" != .orig ]; then\n\techo no\nfi\n";
@@ -995,7 +1001,7 @@ bash_format_ast_cases! {
         => "f() {\n\tbranchName=\"$(git symbolic-ref --quiet --short HEAD 2>/dev/null ||\n\t\tgit rev-parse --short HEAD 2>/dev/null ||\n\t\techo '(unknown)')\"\n}\n";
     indents_assignment_command_substitution_leading_pipe_continuations:
         "f() {\n  certText=$(echo \"${tmp}\" \\\n    | openssl x509 -text -certopt \"no_header, no_serial, \\\n    no_signame\")\n}\n"
-        => "f() {\n\tcertText=$(echo \"${tmp}\" |\n\t\topenssl x509 -text -certopt \"no_header, no_serial, \\\n\t\tno_signame\")\n}\n";
+        => "f() {\n\tcertText=$(echo \"${tmp}\" |\n\t\topenssl x509 -text -certopt \"no_header, no_serial, \\\n    no_signame\")\n}\n";
     indents_inline_command_substitution_backslash_continuations:
         "f() {\n  providers=\"$(find . |\n    sed -e 's/^a/b/' \\\n      -e 's/^c/d/')\"\n}\n"
         => "f() {\n\tproviders=\"$(find . |\n\t\tsed -e 's/^a/b/' \\\n\t\t\t-e 's/^c/d/')\"\n}\n";
@@ -1077,30 +1083,16 @@ default_unchanged_ast_cases! {
 }
 
 default_format_ast_cases! {
-    keeps_array_subscript_arithmetic_compact_like_shfmt:
+    keeps_array_subscripts_while_formatting_arithmetic_around_them:
         "x=${arr[$REPLY-1]}\ny=${arr[$(shuf -i 0-${#arr[@]} -n1) - 1]}\necho $((arr[i+1]*2))\necho $((a-1))\n"
-        => "x=${arr[$REPLY-1]}\ny=${arr[$(shuf -i 0-${#arr[@]} -n1)-1]}\necho $((arr[i+1] * 2))\necho $((a - 1))\n";
+        => "x=${arr[$REPLY-1]}\ny=${arr[$(shuf -i 0-${#arr[@]} -n1) - 1]}\necho $((arr[i+1] * 2))\necho $((a - 1))\n";
 }
 
-bash_format_ast_cases! {
-    keeps_array_subscript_modulo_compact_like_shfmt:
-        "color=${AVAILABLE_COLORS[$RANDOM % ${#AVAILABLE_COLORS[@]}]}\n"
-        => "color=${AVAILABLE_COLORS[$RANDOM%${#AVAILABLE_COLORS[@]}]}\n";
-    formats_arithmetic_expansion_array_subscripts_like_shfmt:
-        "echo ${options[$((choice*2+1))]}\n"
-        => "echo ${options[$((choice * 2 + 1))]}\n";
-    formats_parenthesized_array_subscripts_like_shfmt:
-        "echo ${arr[(($i+1))]}\necho ${arr[((i+1))]}\necho ${arr[(i+1)]}\necho ${arr[($i+1)]}\necho ${arr[$i+1]}\n"
-        => "echo ${arr[(($i + 1))]}\necho ${arr[((i + 1))]}\necho ${arr[(i + 1)]}\necho ${arr[($i + 1)]}\necho ${arr[$i+1]}\n";
-    keeps_nested_parameter_operand_subscripts_compact_like_shfmt:
-        ": \"${BASH_IT_BASHRC:=${BASH_SOURCE[${#BASH_SOURCE[@]} - 1]}}\"\n"
-        => ": \"${BASH_IT_BASHRC:=${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}}\"\n";
-    keeps_plain_array_subscripts_compact_like_shfmt:
-        "prev=\"${COMP_WORDS[COMP_CWORD - 1]}\"\n"
-        => "prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n";
-    keeps_identifier_array_subscript_arithmetic_compact_like_shfmt:
-        "source \"${_files[_file - __array_offset]}\"\n"
-        => "source \"${_files[_file-__array_offset]}\"\n";
+bash_unchanged_ast_cases! {
+    keeps_arithmetic_expansion_array_subscripts:
+        "echo ${options[$((choice*2+1))]}\n";
+    keeps_nested_parameter_operand_subscripts:
+        ": \"${BASH_IT_BASHRC:=${BASH_SOURCE[${#BASH_SOURCE[@]} - 1]}}\"\n";
 }
 
 default_format_cases! {
@@ -1783,7 +1775,7 @@ bash_format_ast_cases! {
 }
 
 format_cases_with_options! {
-    formats_completion_function_subscripts_and_case_indent_like_shfmt:
+    formats_completion_function_case_indent_keeping_subscript_spacing:
         ShellFormatOptions::default().with_dialect(ShellDialect::Bash),
         r#"_saltkey() {
 	local cur prev opts prev pprev
@@ -1810,9 +1802,9 @@ format_cases_with_options! {
 	local cur prev opts prev pprev
 	COMPREPLY=()
 	cur="${COMP_WORDS[COMP_CWORD]}"
-	prev="${COMP_WORDS[COMP_CWORD-1]}"
+	prev="${COMP_WORDS[COMP_CWORD - 1]}"
 	if [ "${COMP_CWORD}" -gt 2 ]; then
-		pprev="${COMP_WORDS[COMP_CWORD-2]}"
+		pprev="${COMP_WORDS[COMP_CWORD - 2]}"
 	fi
 
 	case "${prev}" in
@@ -1993,7 +1985,7 @@ bash_format_ast_cases! {
         => "args=(\"${args[@]/%/ }\")             # add space to all\nargs=(\"${args[@]/%$slash /$slash}\") # remove space from dirs\n";
     aligns_trailing_comments_after_empty_parameter_replacements:
         "MAINVER=\"${VERSION//_*}\"  # e.g. 1.8.0_9 => 1.8.0\nDEBVER=\"${VERSION//*_}\"   # e.g. 1.8.0_9 => 9\n"
-        => "MAINVER=\"${VERSION//_*/}\" # e.g. 1.8.0_9 => 1.8.0\nDEBVER=\"${VERSION//*_/}\"  # e.g. 1.8.0_9 => 9\n";
+        => "MAINVER=\"${VERSION//_*}\" # e.g. 1.8.0_9 => 1.8.0\nDEBVER=\"${VERSION//*_}\"  # e.g. 1.8.0_9 => 9\n";
 }
 
 #[test]
@@ -2192,7 +2184,7 @@ default_format_ast_cases! {
         => "while read -r line; do {\n\t[ -n \"$line\" ] && {\n\t\techo \"$line\"\n\t}\n\n}; done <file\n";
     formats_multiline_arithmetic_commands_with_continuations:
         "if true; then\n  ((\n  I++,\n  IDX = 16\n  + R * 5\n  + G * 6\n  ))\nelse\n  echo no\nfi\n"
-        => "if true; then\n\t((\\\n\tI++, \\\n\tIDX = 16 + \\\n\tR * 5 + \\\n\tG * 6))\n\nelse\n\techo no\nfi\n";
+        => "if true; then\n\t((\\\n\tI++, \\\n\tIDX = 16 + \\\n\tR * 5 + \\\n\tG * 6))\nelse\n\techo no\nfi\n";
 }
 
 bash_format_ast_cases! {
@@ -2471,6 +2463,13 @@ fn auto_dialect_honors_env_shebang() {
 }
 
 #[test]
+fn rejects_command_glued_after_function_parens() {
+    let error = format_source("foo(foo()) \n", None, &ShellFormatOptions::default()).unwrap_err();
+
+    assert!(matches!(error, FormatError::Parse { .. }));
+}
+
+#[test]
 fn auto_dialect_honors_zsh_paths_and_shebangs() {
     assert_unchanged(
         "print ${(m)foo}\n",
@@ -2502,6 +2501,133 @@ print hidden &!
         .with_simplify(true);
 
     assert_unchanged_with_ast(source, Some(Path::new("script.zsh")), &options);
+}
+
+#[test]
+fn zsh_keeps_comments_in_empty_branch_and_loop_bodies() {
+    let source = "\
+if [[ -n $a ]]; then
+\tprint a
+elif [[ -n $b ]]; then
+\t# then ends this comment
+\t# second note
+else
+\tprint c
+fi
+while read -r line; do
+\t# skipped
+done
+";
+    assert_unchanged_with_ast(
+        source,
+        Some(Path::new("script.zsh")),
+        &ShellFormatOptions::default().with_dialect(ShellDialect::Zsh),
+    );
+}
+
+#[test]
+fn zsh_keeps_comments_in_empty_brace_bodies() {
+    let source = "\
+{
+\t# only a comment
+}
+if [[ -n $a ]] {
+\tprint a
+} elif [[ -n $b ]] {
+\t# only a comment in elif
+} else {
+\t# only a comment in else
+}
+";
+    assert_unchanged_with_ast(
+        source,
+        Some(Path::new("script.zsh")),
+        &ShellFormatOptions::default().with_dialect(ShellDialect::Zsh),
+    );
+}
+
+#[test]
+fn zsh_case_patterns_keep_needed_wrapper_parens_and_bare_groups() {
+    let options = ShellFormatOptions::default().with_dialect(ShellDialect::Zsh);
+    assert_formats_to_with_ast(
+        "case $x in\n  (''(x|exec) *) print a ;;\n  (\\# Not a target*|\\# env*) print b ;;\n  ([ ]#(\\?|)=*) print c ;;\n  (*) print d ;;\nesac\n",
+        Some(Path::new("script.zsh")),
+        &options,
+        "case $x in\n(''(x|exec) *) print a ;;\n(\\# Not a target* | \\# env*) print b ;;\n([ ]#(\\?|)=*) print c ;;\n*) print d ;;\nesac\n",
+    );
+    assert_unchanged_with_ast(
+        "case $x in\n@(a|b)) print a ;;\nesac\n",
+        Some(Path::new("script.bash")),
+        &ShellFormatOptions::default().with_dialect(ShellDialect::Bash),
+    );
+}
+
+#[test]
+fn zsh_group_alternatives_keep_trailing_blanks() {
+    assert_unchanged_with_ast(
+        "[[ $arg = (x(|C)|y ) ]] && e\ncase $t in\n((Q(|C)String|*int )*) e ;;\nesac\n",
+        Some(Path::new("script.zsh")),
+        &ShellFormatOptions::default().with_dialect(ShellDialect::Zsh),
+    );
+}
+
+#[test]
+fn zsh_short_forms_keep_their_spelling() {
+    let source = "\
+if [[ x ]] { print b } elif [[ y ]] print c
+if true; then print a; elif [[ y ]] { print c }
+for ((i=0;i<2;i++)) print $i
+select x (a b) print $x
+select x; print $x
+function f g print fg; f
+until (true) print b
+";
+    assert_unchanged_with_ast(
+        source,
+        Some(Path::new("script.zsh")),
+        &ShellFormatOptions::default().with_dialect(ShellDialect::Zsh),
+    );
+}
+
+#[test]
+fn zsh_brace_case_keeps_its_delimiters() {
+    let source = "case $x {\na) print a ;;\n*) print b ;;\n}\ncase $x { a) print a ;; }\ncase $x in a) print a ;; }\n";
+    assert_unchanged_with_ast(
+        source,
+        Some(Path::new("script.zsh")),
+        &ShellFormatOptions::default().with_dialect(ShellDialect::Zsh),
+    );
+}
+
+#[test]
+fn zsh_clobber_redirect_spellings_round_trip() {
+    let source = "\
+print a >!f >|g
+print a >>|f >>!g
+print a &>|f &>!g >&|h >&!i
+print a &>>|f
+print a &>>!f
+print a >>&f
+print a >>&|f
+print a 2>!f 2>>!g 2&>h 2&>!i
+print a 3>>&!f
+exec {fd}>!f
+exec {fd}&>>f
+";
+    for options in [
+        ShellFormatOptions::default().with_dialect(ShellDialect::Zsh),
+        ShellFormatOptions::default()
+            .with_dialect(ShellDialect::Zsh)
+            .with_simplify(true),
+    ] {
+        assert_unchanged_with_ast(source, Some(Path::new("script.zsh")), &options);
+    }
+    assert_formats_to(
+        "print a >! f\nprint a >>& f\n",
+        Some(Path::new("script.zsh")),
+        &ShellFormatOptions::default().with_dialect(ShellDialect::Zsh),
+        "print a >!f\nprint a >>&f\n",
+    );
 }
 
 #[test]
@@ -2671,7 +2797,7 @@ fn stable_formatter_fixtures_are_idempotent() {
 
 default_idempotent_cases! {
     preserves_group_spacing_idempotently_for_nested_subshells:
-        "foo(foo()) \n",
+        "foo() ( (foo) ) \n",
         "nested_subshell_spacing.sh";
     preserves_blank_lines_after_multiline_subshells_idempotently:
         "(\n\techo hi\n)\n\nfoo() {\n\techo bye\n}\n",
@@ -2776,4 +2902,180 @@ fn does_not_introduce_unused_assignment_for_backslash_heredoc_reproducer() {
         formatted_c001 <= original_c001,
         "formatter introduced extra C001 diagnostics: original={original_c001}, formatted={formatted_c001}\nformatted source:\n{formatted:?}"
     );
+}
+
+#[test]
+fn zsh_keeps_quoted_text_and_patterns_unchanged() {
+    let options = ShellFormatOptions::default().with_dialect(ShellDialect::Zsh);
+    let path = Some(Path::new("script.zsh"));
+    for (source, expected) in [
+        (
+            "args+=(\n  '[x]:t:((\n      s\\:7-bit))'\n  'b' \\\n)\n",
+            "args+=(\n\t'[x]:t:((\n      s\\:7-bit))'\n\t'b'\n)\n",
+        ),
+        (
+            "logindefs=( # see login.defs(5)\n  A B\n  C \\\n)\n",
+            "logindefs=( # see login.defs(5)\n\tA B\n\tC\n)\n",
+        ),
+        (
+            "p=(\n  ${(f)t//x\nName=y/z} \\\n  b\n)\n",
+            "p=(\n\t${(f)t//x\nName=y/z}\n\tb\n)\n",
+        ),
+        (
+            "f() {\n\tx=${(f)\"$(a\n      b)\"}\n}\n",
+            "f() {\n\tx=${(f)\"$(a\n      b)\"}\n}\n",
+        ),
+        (
+            "if [[ $line = (#b)zstyle(\\x)\\\n[[:blank:]]##(*) ]]; then\n\t:\nfi\n",
+            "if [[ $line = (#b)zstyle(\\x)\\\n[[:blank:]]##(*) ]]; then\n\t:\nfi\n",
+        ),
+        (
+            "[[ -z ${opt_args[(I)-u|--update]} ]] && a\nlocal best=${argv[(r)-b]:+Best}\n",
+            "[[ -z ${opt_args[(I)-u|--update]} ]] && a\nlocal best=${argv[(r)-b]:+Best}\n",
+        ),
+        (
+            "compadd -- ${${${(M)lines:#(#s)[0-9bc](#c10)z*}%% *}%[*!]}\n",
+            "compadd -- ${${${(M)lines:#(#s)[0-9bc](#c10)z*}%% *}%[*!]}\n",
+        ),
+        (
+            "{\n\t# c1\n\t() {\n\t\ta\n\t}\n} always {\n\t# c2\n\tb\n}\n",
+            "{\n\t# c1\n\t() {\n\t\ta\n\t}\n} always {\n\t# c2\n\tb\n}\n",
+        ),
+        (
+            "[[ $x == <->('%'|) ]] && a\n",
+            "[[ $x == <->('%'|) ]] && a\n",
+        ),
+    ] {
+        if source != expected {
+            assert_formats_to_with_ast(source, path, &options, expected);
+        }
+        assert_unchanged_with_ast(expected, path, &options);
+    }
+}
+
+#[test]
+fn keeps_meaning_of_escapes_comments_and_multiline_arithmetic() {
+    let options = ShellFormatOptions::default().with_dialect(ShellDialect::Bash);
+    for (source, expected) in [
+        (
+            "a=\"${m##< }\"\nb=${m%%> *}\n",
+            "a=\"${m##< }\"\nb=${m%%> *}\n",
+        ),
+        (
+            "p=${out_line//'\\'/\"\\\\\\\\\"}\necho -${v/}- -${v//}-\n",
+            "p=${out_line//'\\'/\"\\\\\\\\\"}\necho -${v/}- -${v//}-\n",
+        ),
+        (
+            "second=\"$( < spaced.txt )\"\n",
+            "second=\"$(<spaced.txt)\"\n",
+        ),
+        (
+            "a || # c1\n  b\na | # c2\n  b\n",
+            "a || # c1\n\tb\na | # c2\n\tb\n",
+        ),
+        (
+            "for x in a b  # c3\ndo\n  :\ndone\nwhile true  # c4\ndo\n  :\ndone\n",
+            "for x in a b; do # c3\n\t:\ndone\nwhile true; do # c4\n\t:\ndone\n",
+        ),
+        ("(( a ||\n    b )) && c\n", "((\\\na || \\\nb)) && c\n"),
+        (
+            "f() {\n  (( a && \\\n    b )) && x\n}\n",
+            "f() {\n\t((\\\n\ta && \\\n\tb)) && x\n}\n",
+        ),
+        ("(( a = 3  # c5\n))\n", "(( a = 3  # c5\n))\n"),
+        ("((\n  # c6\n  a = 3\n))\n", "((\n  # c6\n  a = 3\n))\n"),
+        (
+            "f() {\n\tv=\"$(e \"${a}\n${b}\" | g)\"\n}\n",
+            "f() {\n\tv=\"$(e \"${a}\n${b}\" | g)\"\n}\n",
+        ),
+    ] {
+        if source != expected {
+            assert_formats_to_with_ast(source, None, &options, expected);
+        }
+        assert_unchanged_with_ast(expected, None, &options);
+    }
+}
+
+#[test]
+fn keeps_string_content_comments_and_word_blanks() {
+    let options = ShellFormatOptions::default().with_dialect(ShellDialect::Bash);
+    for (source, expected) in [
+        (
+            "f() {\n  a=$(echo \"x \\\n    y\" \\\n      \"z\")\n  b=\"$(echo 'p\n    q' \\\n      r)\"\n}\n",
+            "f() {\n\ta=$(echo \"x \\\n    y\" \\\n\t\t\"z\")\n\tb=\"$(echo 'p\n    q' \\\n\t\tr)\"\n}\n",
+        ),
+        (
+            "f() {\n  if x; then\n    echo \"$(\n      cat <<EOS\nIt's ${what}.\nEOS\n    )\n\" | tr -d x\n  fi\n}\n",
+            "f() {\n\tif x; then\n\t\techo \"$(\n\t\t\tcat <<EOS\nIt's ${what}.\nEOS\n\t\t)\n\" | tr -d x\n\tfi\n}\n",
+        ),
+        (
+            "echo 'a' | (read; echo x)\n\n# c\necho 'a\nb' | (read -r; echo y)\n",
+            "echo 'a' | (\n\tread\n\techo x\n)\n\n# c\necho 'a\nb' | (\n\tread -r\n\techo y\n)\n",
+        ),
+        (
+            "if !($a && $b); then\n\t:\nfi\necho !($a || ${b})\n",
+            "if !($a && $b); then\n\t:\nfi\necho !($a || ${b})\n",
+        ),
+        (
+            "echo $(( echo 1\necho 2\n) )\n",
+            "echo $( (\n\techo 1\n\techo 2\n))\n",
+        ),
+    ] {
+        if source != expected {
+            assert_formats_to_with_ast(source, None, &options, expected);
+        }
+        assert_unchanged_with_ast(expected, None, &options);
+    }
+}
+
+#[test]
+fn layout_is_stable_on_a_second_pass() {
+    let options = ShellFormatOptions::default().with_dialect(ShellDialect::Bash);
+    for (source, expected) in [
+        (
+            "f() { a | (b; c); }\n((d; e) | g)\n",
+            "f() {\n\ta | (\n\t\tb\n\t\tc\n\t)\n}\n(\n\t(\n\t\td\n\t\te\n\t) | g\n)\n",
+        ),
+        (
+            "f() {\n  v=\"$(dl -o - \\\n    | command sed \"\n        1d;\n      \" \\\n  )\"\n}\n",
+            "f() {\n\tv=\"$(\n\t\tdl -o - |\n\t\t\tcommand sed \"\n        1d;\n      \"\n\t)\"\n}\n",
+        ),
+        (
+            "f() {\n  v=\"$( { awk '{\n        next\n      }' \\\n    | grep x \\\n    | sort; } << EOF\n$L\nEOF\n)\"\n}\n",
+            "f() {\n\tv=\"$(\n\t\t{\n\t\t\tawk '{\n        next\n      }' |\n\t\t\t\tgrep x |\n\t\t\t\tsort\n\t\t} <<EOF\n$L\nEOF\n\t)\"\n}\n",
+        ),
+        (
+            "f() {\n  if x; then\n    e \"a: $(i awk), $({ awk -V 2>/dev/null || awk -W version; } \\\n      | head -n 1)\"\n  fi\n}\n",
+            "f() {\n\tif x; then\n\t\te \"a: $(i awk), $({\n\t\t\tawk -V 2>/dev/null || awk -W version\n\t\t} |\n\t\t\thead -n 1)\"\n\tfi\n}\n",
+        ),
+        (
+            "check() { echo \"$1\" | (read a b; argv.sh \"$a\"); }\n\n((cat </dev/zero; echo $? >&7) | true) 7>&1\n",
+            "check() {\n\techo \"$1\" | (\n\t\tread a b\n\t\targv.sh \"$a\"\n\t)\n}\n\n(\n\t(\n\t\tcat </dev/zero\n\t\techo $? >&7\n\t) | true\n) 7>&1\n",
+        ),
+        (
+            "f() {\n    if x; then\n        diff <(\n          b\n        ) c\n        cat < <(\n          b\n        )\n    fi\n}\n",
+            "f() {\n\tif x; then\n\t\tdiff <(\n\t\t\tb\n\t\t) c\n\t\tcat < <(\n\t\t\tb\n\t\t)\n\tfi\n}\n",
+        ),
+        (
+            "(( $#etargs )) && args+=( + et $etargs ) # Misc.\n(( $#clargs )) && args+=( + cl $clargs ) # Work\n\nx=$((t+3))   # a\ny=$((t+3))+1 # b\n",
+            "(($#etargs)) && args+=(+ et $etargs) # Misc.\n(($#clargs)) && args+=(+ cl $clargs) # Work\n\nx=$((t + 3))   # a\ny=$((t + 3))+1 # b\n",
+        ),
+    ] {
+        if source != expected {
+            assert_formats_to_with_ast(source, None, &options, expected);
+        }
+        assert_unchanged_with_ast(expected, None, &options);
+    }
+}
+
+#[test]
+fn space_indented_tab_stripped_heredocs_keep_their_tabs() {
+    let options = ShellFormatOptions::default()
+        .with_dialect(ShellDialect::Bash)
+        .with_indent_style(IndentStyle::Space)
+        .with_indent_width(2);
+    let source = "f() {\n\tcat <<-\\EOF\n\ttext\n\t  more\n\tEOF\n}\n";
+    let expected = "f() {\n  cat <<-\\EOF\n\ttext\n\t  more\n\tEOF\n}\n";
+    assert_formats_to_with_ast(source, None, &options, expected);
+    assert_unchanged_with_ast(expected, None, &options);
 }

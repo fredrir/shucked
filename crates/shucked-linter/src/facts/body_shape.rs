@@ -87,7 +87,8 @@ impl<'source> BodyShapeAnalyzer<'source> {
                         .body
                         .iter()
                         .any(|stmt| self.stmt_or_nested_sequence_contains_test_command(stmt)),
-                    CompoundCommand::BraceGroup(body) | CompoundCommand::Subshell(body) => body
+                    CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })
+                    | CompoundCommand::Subshell(SubshellCommand { body, .. }) => body
                         .iter()
                         .any(|stmt| self.stmt_or_nested_sequence_contains_test_command(stmt)),
                     CompoundCommand::Time(command) => {
@@ -208,7 +209,8 @@ impl<'source> BodyShapeAnalyzer<'source> {
                     || self.stmt_contains_status_capture_assignment_to_name(&command.right, name)
             }
             Command::Compound(command) => match command {
-                CompoundCommand::BraceGroup(body) | CompoundCommand::Subshell(body) => body
+                CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })
+                | CompoundCommand::Subshell(SubshellCommand { body, .. }) => body
                     .iter()
                     .any(|stmt| self.stmt_contains_status_capture_assignment_to_name(stmt, name)),
                 CompoundCommand::Time(command) => command.command.as_ref().is_some_and(|stmt| {
@@ -247,7 +249,8 @@ impl<'source> BodyShapeAnalyzer<'source> {
                     || self.stmt_returns_name(&command.right, name)
             }
             Command::Compound(command) => match command {
-                CompoundCommand::BraceGroup(body) | CompoundCommand::Subshell(body) => {
+                CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })
+                | CompoundCommand::Subshell(SubshellCommand { body, .. }) => {
                     body.iter().any(|stmt| self.stmt_returns_name(stmt, name))
                 }
                 CompoundCommand::Time(command) => command
@@ -374,7 +377,8 @@ impl<'source> BodyShapeAnalyzer<'source> {
                 CompoundCommand::Select(command) => {
                     self.visit_status_available_sites_in_seq(&command.body, true, visitor);
                 }
-                CompoundCommand::Subshell(body) | CompoundCommand::BraceGroup(body) => {
+                CompoundCommand::Subshell(SubshellCommand { body, .. })
+                | CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) => {
                     self.visit_status_available_sites_in_seq(body, true, visitor);
                 }
                 CompoundCommand::Time(command) => {
@@ -426,8 +430,8 @@ impl<'source> BodyShapeAnalyzer<'source> {
         visitor: &mut impl FnMut(StatusAvailableSite<'a>),
     ) {
         match &stmt.command {
-            Command::Compound(CompoundCommand::BraceGroup(body))
-            | Command::Compound(CompoundCommand::Subshell(body)) => {
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }))
+            | Command::Compound(CompoundCommand::Subshell(SubshellCommand { body, .. })) => {
                 self.visit_status_available_sites_in_seq(body, false, visitor);
             }
             _ => self.visit_status_available_sites_in_stmt(stmt, false, visitor),

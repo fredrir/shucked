@@ -4,7 +4,9 @@ pub(crate) fn format_arithmetic_command_source(raw: &str) -> String {
     raw.strip_prefix("((")
         .and_then(|body| body.strip_suffix("))"))
         .map(|body| {
-            if body.contains('\n') {
+            if body.contains('\n') && arithmetic_body_has_comment_like_hash(body) {
+                raw.to_string()
+            } else if body.contains('\n') {
                 format_multiline_arithmetic_command_body(body)
             } else {
                 format!("(({}))", format_arithmetic_for_init_source(body.trim()))
@@ -93,7 +95,10 @@ fn byte_index_inside_braced_parameter(raw: &str, target: usize) -> bool {
 fn format_multiline_arithmetic_command_body(body: &str) -> String {
     let mut lines = body
         .lines()
-        .map(str::trim)
+        .map(|line| {
+            let line = line.trim();
+            line.strip_suffix('\\').map_or(line, str::trim_end)
+        })
         .filter(|line| !line.is_empty())
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
@@ -123,8 +128,21 @@ fn format_multiline_arithmetic_command_body(body: &str) -> String {
         if index + 1 < lines.len() {
             rendered.push_str(" \\");
         } else {
-            rendered.push_str("))\n");
+            rendered.push_str("))");
         }
     }
     rendered
+}
+
+// Joining lines around a `#` that starts a word could change where a reader sees a comment.
+fn arithmetic_body_has_comment_like_hash(body: &str) -> bool {
+    body.lines().any(|line| {
+        line.char_indices().any(|(index, ch)| {
+            ch == '#'
+                && line[..index]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|previous| matches!(previous, ' ' | '\t'))
+        })
+    })
 }

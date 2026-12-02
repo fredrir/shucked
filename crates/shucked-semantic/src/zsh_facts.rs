@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
 use shucked_ast::{
-    ArrayElem, AssignmentValue, Command, CompoundCommand, File, Name, Span, Stmt, StmtSeq, Word,
-    static_word_text,
+    ArrayElem, AssignmentValue, BraceGroupCommand, Command, CompoundCommand, File, Name, Span,
+    Stmt, StmtSeq, SubshellCommand, Word, static_word_text,
 };
 
 use crate::source_closure::{
@@ -192,7 +192,8 @@ fn walk_statement<'a>(stmt: &'a Stmt, visit: &mut impl FnMut(&'a Stmt)) {
                 walk_sequence(&command.condition, visit);
                 walk_sequence(&command.body, visit);
             }
-            CompoundCommand::BraceGroup(body) | CompoundCommand::Subshell(body) => {
+            CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })
+            | CompoundCommand::Subshell(SubshellCommand { body, .. }) => {
                 walk_sequence(body, visit);
             }
             _ => {}

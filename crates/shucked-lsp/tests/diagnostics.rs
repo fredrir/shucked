@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crossbeam::channel;
 use lsp_types::{ClientCapabilities, NumberOrString, Url};
@@ -7,13 +7,19 @@ use shucked_lsp::{
     generate_diagnostics,
 };
 
+fn workspace_root() -> PathBuf {
+    let root = std::env::temp_dir().join("shuck-server-diagnostics-tests");
+    std::fs::create_dir_all(&root).expect("workspace dir should be created");
+    std::fs::write(root.join("shucked.toml"), "").expect("workspace config should be written");
+    root
+}
+
 fn make_session(encoding: PositionEncoding) -> Session {
     let (main_loop_sender, _main_loop_receiver) = channel::unbounded();
     let (client_sender, _client_receiver) = channel::unbounded();
     let client = Client::new(main_loop_sender, client_sender);
     let workspaces = Workspaces::new(vec![Workspace::default(
-        Url::from_file_path(std::env::temp_dir())
-            .expect("temporary directory should convert to a file URL"),
+        Url::from_file_path(workspace_root()).expect("workspace path should convert to a URL"),
     )]);
     let global = GlobalOptions::default().into_settings(client.clone());
 
@@ -48,7 +54,7 @@ fn open_snapshot(
 #[test]
 fn shell_document_snapshot_reports_native_shuck_diagnostic() {
     let snapshot = open_snapshot(
-        &std::env::temp_dir().join("integration-unused-assignment.sh"),
+        &workspace_root().join("integration-unused-assignment.sh"),
         "foo=1\n",
         "shellscript",
         PositionEncoding::UTF16,
@@ -82,7 +88,7 @@ fn shell_document_snapshot_reports_native_shuck_diagnostic() {
 #[test]
 fn non_shell_document_snapshot_reports_no_diagnostics() {
     let snapshot = open_snapshot(
-        &std::env::temp_dir().join("README.md"),
+        &workspace_root().join("README.md"),
         "# Heading\n",
         "markdown",
         PositionEncoding::UTF16,

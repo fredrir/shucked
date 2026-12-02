@@ -157,7 +157,8 @@ pub(crate) fn walk_compound_command_mut<V: AstVisitorMut + ?Sized>(
             }
             changes + visitor.visit_stmt_seq(&mut command.body)
         }
-        CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
+        CompoundCommand::Subshell(SubshellCommand { body: commands, .. })
+        | CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => {
             visitor.visit_stmt_seq(commands)
         }
         CompoundCommand::Arithmetic(command) => command
@@ -286,6 +287,14 @@ pub(crate) fn walk_conditional_expr_mut<V: AstVisitorMut + ?Sized>(
         ConditionalExpr::Word(word) | ConditionalExpr::Regex(word) => visitor.visit_word(word),
         ConditionalExpr::Pattern(pattern) => visitor.visit_pattern(pattern),
         ConditionalExpr::VarRef(reference) => visitor.visit_var_ref(reference),
+        ConditionalExpr::Module(expression) => {
+            visitor.visit_word(&mut expression.name)
+                + expression
+                    .operands
+                    .iter_mut()
+                    .map(|operand| visitor.visit_word(operand))
+                    .sum::<usize>()
+        }
     }
 }
 
@@ -599,6 +608,9 @@ fn walk_zsh_parameter_expansion_mut<V: AstVisitorMut + ?Sized>(
         ZshExpansionTarget::Word(word) => visitor.visit_word(word),
         ZshExpansionTarget::Empty => 0,
     };
+    for subscript in &mut syntax.chained_subscripts {
+        changes += visitor.visit_subscript(subscript);
+    }
     for modifier in &mut syntax.modifiers {
         if let Some(argument) = &mut modifier.argument {
             changes += visitor.visit_source_text(argument);

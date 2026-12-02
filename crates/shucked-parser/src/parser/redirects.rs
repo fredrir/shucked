@@ -71,42 +71,21 @@ impl<'a> Parser<'a> {
             .as_ref()
             .and_then(LexedToken::fd_pair_value)
     }
-    pub(super) fn push_redirect_both_append(
-        redirects: &mut SmallVec<[Redirect; 1]>,
-        operator_span: Span,
-        target: Word,
-    ) {
-        redirects.push(Redirect {
-            fd: None,
-            fd_var: None,
-            fd_var_span: None,
-            kind: RedirectKind::Append,
-            span: Self::redirect_span(operator_span, &target),
-            target: RedirectTarget::Word(target),
-        });
-        redirects.push(Redirect {
-            fd: Some(2),
-            fd_var: None,
-            fd_var_span: None,
-            kind: RedirectKind::DupOutput,
-            span: operator_span,
-            target: RedirectTarget::Word(Word::literal("1")),
-        });
-    }
-
-    pub(super) fn redirect_supports_fd_var(kind: TokenKind) -> bool {
-        matches!(
-            kind,
+    pub(super) fn redirect_supports_fd_var(&self, kind: TokenKind) -> bool {
+        match kind {
             TokenKind::RedirectOut
-                | TokenKind::Clobber
-                | TokenKind::RedirectAppend
-                | TokenKind::RedirectIn
-                | TokenKind::RedirectReadWrite
-                | TokenKind::HereString
-                | TokenKind::RedirectBoth
-                | TokenKind::DupOutput
-                | TokenKind::DupInput
-        )
+            | TokenKind::Clobber
+            | TokenKind::RedirectAppend
+            | TokenKind::RedirectIn
+            | TokenKind::RedirectReadWrite
+            | TokenKind::HereString
+            | TokenKind::DupOutput
+            | TokenKind::DupInput => true,
+            TokenKind::RedirectBoth | TokenKind::RedirectBothAppend => {
+                self.dialect == ShellDialect::Zsh
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn maybe_expect_word(&mut self, strict: bool) -> Result<Option<Word>> {
@@ -117,6 +96,22 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Span of the current redirect operator as written, without a leading descriptor number.
+    pub(super) fn current_redirect_operator_span(&self) -> Span {
+        let span = self.current_span;
+        let text = span.slice(self.input);
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let operator = &text[digits..];
+        let operator = match self.current_token_kind {
+            Some(TokenKind::DupFd | TokenKind::DupFdIn | TokenKind::DupFdClose) => {
+                operator.get(..2).unwrap_or(operator)
+            }
+            _ => operator,
+        };
+        let start = span.start.advanced_by(&text[..digits]);
+        Span::from_positions(start, start.advanced_by(operator))
+    }
+
     pub(super) fn consume_non_heredoc_redirect(
         &mut self,
         redirects: &mut SmallVec<[Redirect; 1]>,
@@ -124,253 +119,73 @@ impl<'a> Parser<'a> {
         fd_var_span: Option<Span>,
         strict: bool,
     ) -> Result<bool> {
-        match self.current_token_kind {
-            Some(TokenKind::RedirectOut) | Some(TokenKind::Clobber) => {
-                let operator_span = self.current_span;
-                let kind = if self.at(TokenKind::Clobber) {
-                    RedirectKind::Clobber
+        let Some(token_kind) = self.current_token_kind else {
+            return Ok(false);
+        };
+        let token_fd = self.current_fd_value();
+        let (kind, fd) = match token_kind {
+            TokenKind::RedirectOut => (RedirectKind::Output, token_fd),
+            TokenKind::Clobber => (RedirectKind::Clobber, token_fd),
+            TokenKind::RedirectAppend => (RedirectKind::Append, None),
+            TokenKind::RedirectIn => (RedirectKind::Input, None),
+            TokenKind::RedirectReadWrite => (RedirectKind::ReadWrite, None),
+            TokenKind::HereString => (RedirectKind::HereString, None),
+            TokenKind::RedirectBoth => (RedirectKind::OutputBoth, token_fd),
+            TokenKind::RedirectBothAppend => (RedirectKind::AppendBoth, token_fd),
+            TokenKind::DupOutput => (RedirectKind::DupOutput, Some(1)),
+            TokenKind::DupInput => (RedirectKind::DupInput, Some(0)),
+            TokenKind::RedirectFd => (RedirectKind::Output, Some(token_fd.unwrap_or_default())),
+            TokenKind::RedirectFdAppend => {
+                (RedirectKind::Append, Some(token_fd.unwrap_or_default()))
+            }
+            TokenKind::RedirectFdReadWrite => {
+                (RedirectKind::ReadWrite, Some(token_fd.unwrap_or_default()))
+            }
+            TokenKind::RedirectFdIn => (RedirectKind::Input, Some(token_fd.unwrap_or_default())),
+            TokenKind::DupFd | TokenKind::DupFdIn => {
+                let kind = if token_kind == TokenKind::DupFd {
+                    RedirectKind::DupOutput
                 } else {
-                    RedirectKind::Output
+                    RedirectKind::DupInput
                 };
-                let fd = if fd_var.is_some() {
-                    None
-                } else {
-                    self.current_fd_value()
+                (kind, Some(self.current_fd_pair().unwrap_or_default().0))
+            }
+            TokenKind::DupFdClose => (RedirectKind::DupInput, Some(token_fd.unwrap_or_default())),
+            _ => return Ok(false),
+        };
+        let fd = if fd_var.is_some() { None } else { fd };
+        let synthetic_target = match token_kind {
+            TokenKind::DupFd | TokenKind::DupFdIn => {
+                let (_, target_fd) = self.current_fd_pair().unwrap_or_default();
+                Some(Word::literal(target_fd.to_string()))
+            }
+            TokenKind::DupFdClose => Some(Word::literal("-")),
+            _ => None,
+        };
+        let token_span = self.current_span;
+        let operator_span = self.current_redirect_operator_span();
+        self.advance();
+
+        let (target, span) = match synthetic_target {
+            Some(target) => (target, token_span),
+            None => {
+                let Some(target) = self.maybe_expect_word(strict)? else {
+                    return Ok(true);
                 };
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd,
-                        fd_var,
-                        fd_var_span,
-                        kind,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
+                let span = Self::redirect_span(token_span, &target);
+                (target, span)
             }
-            Some(TokenKind::RedirectAppend) => {
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: None,
-                        fd_var,
-                        fd_var_span,
-                        kind: RedirectKind::Append,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::RedirectIn) => {
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: None,
-                        fd_var,
-                        fd_var_span,
-                        kind: RedirectKind::Input,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::RedirectReadWrite) => {
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: None,
-                        fd_var,
-                        fd_var_span,
-                        kind: RedirectKind::ReadWrite,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::HereString) => {
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: None,
-                        fd_var,
-                        fd_var_span,
-                        kind: RedirectKind::HereString,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::RedirectBoth) => {
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: None,
-                        fd_var,
-                        fd_var_span,
-                        kind: RedirectKind::OutputBoth,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::RedirectBothAppend) => {
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    Self::push_redirect_both_append(redirects, operator_span, target);
-                }
-                Ok(true)
-            }
-            Some(TokenKind::DupOutput) => {
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: if fd_var.is_some() { None } else { Some(1) },
-                        fd_var,
-                        fd_var_span,
-                        kind: RedirectKind::DupOutput,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::RedirectFd) => {
-                let fd = self.current_fd_value().unwrap_or_default();
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: Some(fd),
-                        fd_var: None,
-                        fd_var_span: None,
-                        kind: RedirectKind::Output,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::RedirectFdAppend) => {
-                let fd = self.current_fd_value().unwrap_or_default();
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: Some(fd),
-                        fd_var: None,
-                        fd_var_span: None,
-                        kind: RedirectKind::Append,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::RedirectFdReadWrite) => {
-                let fd = self.current_fd_value().unwrap_or_default();
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: Some(fd),
-                        fd_var: None,
-                        fd_var_span: None,
-                        kind: RedirectKind::ReadWrite,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::DupFd) => {
-                let (src_fd, dst_fd) = self.current_fd_pair().unwrap_or_default();
-                let operator_span = self.current_span;
-                self.advance();
-                redirects.push(Redirect {
-                    fd: Some(src_fd),
-                    fd_var: None,
-                    fd_var_span: None,
-                    kind: RedirectKind::DupOutput,
-                    span: operator_span,
-                    target: RedirectTarget::Word(Word::literal(dst_fd.to_string())),
-                });
-                Ok(true)
-            }
-            Some(TokenKind::DupInput) => {
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: if fd_var.is_some() { None } else { Some(0) },
-                        fd_var,
-                        fd_var_span,
-                        kind: RedirectKind::DupInput,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            Some(TokenKind::DupFdIn) => {
-                let (src_fd, dst_fd) = self.current_fd_pair().unwrap_or_default();
-                let operator_span = self.current_span;
-                self.advance();
-                redirects.push(Redirect {
-                    fd: Some(src_fd),
-                    fd_var: None,
-                    fd_var_span: None,
-                    kind: RedirectKind::DupInput,
-                    span: operator_span,
-                    target: RedirectTarget::Word(Word::literal(dst_fd.to_string())),
-                });
-                Ok(true)
-            }
-            Some(TokenKind::DupFdClose) => {
-                let fd = self.current_fd_value().unwrap_or_default();
-                let operator_span = self.current_span;
-                self.advance();
-                redirects.push(Redirect {
-                    fd: Some(fd),
-                    fd_var: None,
-                    fd_var_span: None,
-                    kind: RedirectKind::DupInput,
-                    span: operator_span,
-                    target: RedirectTarget::Word(Word::literal("-")),
-                });
-                Ok(true)
-            }
-            Some(TokenKind::RedirectFdIn) => {
-                let fd = self.current_fd_value().unwrap_or_default();
-                let operator_span = self.current_span;
-                self.advance();
-                if let Some(target) = self.maybe_expect_word(strict)? {
-                    redirects.push(Redirect {
-                        fd: Some(fd),
-                        fd_var: None,
-                        fd_var_span: None,
-                        kind: RedirectKind::Input,
-                        span: Self::redirect_span(operator_span, &target),
-                        target: RedirectTarget::Word(target),
-                    });
-                }
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+        };
+        redirects.push(Redirect {
+            fd,
+            fd_var,
+            fd_var_span,
+            kind,
+            operator_span,
+            span,
+            target: RedirectTarget::Word(target),
+        });
+        Ok(true)
     }
 
     pub(super) fn parse_trailing_redirects(&mut self) -> SmallVec<[Redirect; 1]> {
@@ -415,7 +230,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 Some(kind) => {
-                    let (fd_var, fd_var_span) = if Self::redirect_supports_fd_var(kind) {
+                    let (fd_var, fd_var_span) = if self.redirect_supports_fd_var(kind) {
                         pending_fd_var.take().unzip()
                     } else {
                         let _ = pending_fd_var.take();

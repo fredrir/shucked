@@ -13,7 +13,27 @@ pub(crate) fn with_facts_dialect(
     visit: impl FnOnce(&shucked_parser::parser::ParseResult, &LinterFacts<'_>),
 ) {
     let output = Parser::with_dialect(source, parse_dialect).parse().unwrap();
-    let indexer = Indexer::new(source, &output);
+    visit_facts(source, &output, shell, visit);
+}
+
+/// Builds facts over whatever tree the parser recovered, even when the parse failed.
+pub(crate) fn with_recovered_facts_dialect(
+    source: &str,
+    parse_dialect: ParseShellDialect,
+    shell: ShellDialect,
+    visit: impl FnOnce(&shucked_parser::parser::ParseResult, &LinterFacts<'_>),
+) {
+    let output = Parser::with_dialect(source, parse_dialect).parse();
+    visit_facts(source, &output, shell, visit);
+}
+
+fn visit_facts(
+    source: &str,
+    output: &shucked_parser::parser::ParseResult,
+    shell: ShellDialect,
+    visit: impl FnOnce(&shucked_parser::parser::ParseResult, &LinterFacts<'_>),
+) {
+    let indexer = Indexer::new(source, output);
     let semantic = LinterSemanticArtifacts::build(&output.file, source, &indexer);
     let facts = LinterFacts::build_with_shell_and_ambient_shell_options(
         &output.file,
@@ -23,7 +43,7 @@ pub(crate) fn with_facts_dialect(
         shell,
         AmbientShellOptions::default(),
     );
-    visit(&output, &facts);
+    visit(output, &facts);
 }
 
 pub(crate) fn with_facts(

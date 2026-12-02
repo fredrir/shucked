@@ -1675,14 +1675,14 @@ esac
         let latest_release = facts
             .commands()
             .iter()
-            .find(|fact| fact.span().slice(source) == "echo \"latest-release-tag\"\n")
+            .find(|fact| fact.span().slice(source) == "echo \"latest-release-tag\"")
             .expect("expected latest-release echo command");
         assert!(latest_release.simple_test().is_none());
 
         let newest_tag = facts
             .commands()
             .iter()
-            .find(|fact| fact.span().slice(source) == "echo \"newest-tag\"\n")
+            .find(|fact| fact.span().slice(source) == "echo \"newest-tag\"")
             .expect("expected newest-tag echo command");
         assert!(newest_tag.simple_test().is_none());
     });

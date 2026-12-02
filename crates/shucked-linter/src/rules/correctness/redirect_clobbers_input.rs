@@ -63,6 +63,7 @@ fn clobber_spans_for_command(fact: crate::CommandFactRef<'_, '_>) -> Vec<Span> {
                 | RedirectKind::Clobber
                 | RedirectKind::Append
                 | RedirectKind::OutputBoth
+                | RedirectKind::AppendBoth
         ) {
             for name_use in redirect.comparable_name_uses() {
                 match name_use.kind() {
@@ -101,7 +102,7 @@ fn clobber_spans_for_command(fact: crate::CommandFactRef<'_, '_>) -> Vec<Span> {
             RedirectKind::Output | RedirectKind::Clobber | RedirectKind::Append => {
                 write_paths.entry(key).or_default().push(comparable.span());
             }
-            RedirectKind::OutputBoth => {
+            RedirectKind::OutputBoth | RedirectKind::AppendBoth => {
                 write_paths.entry(key).or_default().push(comparable.span());
             }
             RedirectKind::HereDoc

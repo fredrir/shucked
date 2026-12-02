@@ -897,6 +897,31 @@ f() {{
     }
 
     #[test]
+    fn zsh_unbraced_length_and_set_test_count_as_reads() {
+        let source = "\
+#!/bin/zsh
+f() {
+  local -a items=(a b)
+  local flag=1 name=x unused=1
+  (( $#items && $+flag ))
+  print $#name
+}
+";
+        let diagnostics = test_snippet(
+            source,
+            &LinterSettings::for_rule(Rule::UnusedAssignment).with_shell(ShellDialect::Zsh),
+        );
+
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.span.slice(source))
+                .collect::<Vec<_>>(),
+            vec!["unused"]
+        );
+    }
+
+    #[test]
     fn zsh_let_operand_hash_name_counts_as_a_read() {
         let source = "#!/bin/zsh\nf() {\n  local c1=$1 y\n  let \"y = #c1\"\n  print $y\n}\n";
         let diagnostics = test_snippet(

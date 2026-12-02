@@ -1619,7 +1619,7 @@ pub(crate) fn apply_output_redirects(
                 };
                 fds.insert(fd, sink);
             }
-            RedirectKind::OutputBoth => {
+            RedirectKind::OutputBoth | RedirectKind::AppendBoth => {
                 let sink = if analyze_redirect_target(redirect, source, Some(shell_behavior))
                     .is_some_and(|analysis| analysis.is_file_target())
                 {
@@ -1667,7 +1667,7 @@ fn redirected_output_fd(redirect: &Redirect) -> Option<i32> {
         | RedirectKind::HereDocStrip
         | RedirectKind::HereString
         | RedirectKind::DupInput
-        | RedirectKind::OutputBoth => None,
+        | RedirectKind::OutputBoth | RedirectKind::AppendBoth => None,
     }
 }
 

@@ -230,7 +230,8 @@ fn branch_keyword_candidate_matches(line: &str, start: usize, end: usize) -> boo
     }
 
     let before = prefix.trim_end_matches([' ', '\t']);
-    before.is_empty() || before.ends_with(';') || before.ends_with('&')
+    // A closing `}` ends a group, so zsh's brace-style `} elif` and `} else` start a new branch.
+    before.is_empty() || before.ends_with([';', '&', '}'])
 }
 
 fn shell_keyword_boundaries_match(text: &str, start: usize, end: usize) -> bool {

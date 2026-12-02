@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use shucked_ast::{
     ArithmeticAssignOp, ArithmeticBinaryOp, ArithmeticExpr, ArithmeticExprNode, ArithmeticLvalue,
     ArithmeticPostfixOp, ArithmeticUnaryOp, Name, Position, SourceText, Span, Word,
@@ -72,20 +74,29 @@ impl Token {
     }
 }
 
+/// Parses an arithmetic expression; errors inside nested `$(...)` words go to `nested_diagnostics`.
 pub(super) fn parse_expression(
     input: &str,
     base: Span,
     dialect: ShellDialect,
     max_depth: usize,
     max_fuel: usize,
+    nested_diagnostics: &std::cell::RefCell<Vec<crate::parser::ParseDiagnostic>>,
 ) -> Result<ArithmeticExprNode> {
     let mut parser = ArithmeticParser::new(input, base, dialect, max_depth, max_fuel);
-    let expr = parser.parse_expression()?;
-    if !matches!(parser.peek_token()?.kind, TokenKind::End) {
-        let trailing_start = parser.peek_token()?.span.start;
-        return Err(parser.error_at(trailing_start, "unexpected token in arithmetic expression"));
-    }
-    Ok(expr)
+    let result = parser.parse_expression().and_then(|expr| {
+        if !matches!(parser.peek_token()?.kind, TokenKind::End) {
+            let trailing_start = parser.peek_token()?.span.start;
+            return Err(
+                parser.error_at(trailing_start, "unexpected token in arithmetic expression")
+            );
+        }
+        Ok(expr)
+    });
+    nested_diagnostics
+        .borrow_mut()
+        .append(&mut parser.nested_diagnostics);
+    result
 }
 
 struct ArithmeticParser<'a> {
@@ -97,6 +108,7 @@ struct ArithmeticParser<'a> {
     max_depth: usize,
     max_fuel: usize,
     fuel: usize,
+    nested_diagnostics: Vec<crate::parser::ParseDiagnostic>,
 }
 
 impl<'a> ArithmeticParser<'a> {
@@ -116,6 +128,7 @@ impl<'a> ArithmeticParser<'a> {
             max_depth,
             max_fuel,
             fuel: max_fuel.max(1),
+            nested_diagnostics: Vec::new(),
         }
     }
 
@@ -674,37 +687,73 @@ impl<'a> ArithmeticParser<'a> {
     }
 
     fn lex_identifier_or_word(&mut self, start: usize) -> Result<Token> {
-        let bytes = self.input.as_bytes();
-        let mut end = start;
-        while end < bytes.len() && is_ident_continue_byte(bytes[end]) {
-            end += 1;
-        }
-        if self.starts_arithmetic_shell_word_tail_at(end) {
+        let end = self.scan_joined_token(start, is_ident_continue_byte);
+        if self.continuation_len_at(end) == 0 && self.starts_arithmetic_shell_word_tail_at(end) {
             self.index = start;
             return self.lex_shell_word(start);
         }
         self.index = end;
         Ok(Token {
-            kind: TokenKind::Ident(Name::from(&self.input[start..end])),
+            kind: TokenKind::Ident(Name::from(self.joined_token_text(start, end).as_ref())),
             span: self.span_for(start, end),
         })
     }
 
     fn lex_number(&mut self, start: usize) -> Result<Token> {
-        let bytes = self.input.as_bytes();
-        let mut end = start;
-        while end < bytes.len() && is_number_literal_byte(bytes[end]) {
-            end += 1;
-        }
-        if self.starts_arithmetic_shell_word_tail_at(end) {
+        let end = self.scan_joined_token(start, is_number_literal_byte);
+        if self.continuation_len_at(end) == 0 && self.starts_arithmetic_shell_word_tail_at(end) {
             self.index = start;
             return self.lex_shell_word(start);
         }
         self.index = end;
+        let span = self.span_for(start, end);
+        let text = match self.joined_token_text(start, end) {
+            Cow::Borrowed(_) => SourceText::source(span),
+            Cow::Owned(joined) => SourceText::cooked(span, joined),
+        };
         Ok(Token {
-            kind: TokenKind::Number(SourceText::source(self.span_for(start, end))),
-            span: self.span_for(start, end),
+            kind: TokenKind::Number(text),
+            span,
         })
+    }
+
+    /// End of a token whose bytes match `continues`, joined across `\<newline>` like the shell does.
+    fn scan_joined_token(&self, start: usize, continues: fn(u8) -> bool) -> usize {
+        let bytes = self.input.as_bytes();
+        let mut end = start;
+        loop {
+            while end < bytes.len() && continues(bytes[end]) {
+                end += 1;
+            }
+            let continuation = self.continuation_len_at(end);
+            if continuation == 0 || !bytes.get(end + continuation).is_some_and(|&b| continues(b)) {
+                return end;
+            }
+            end += continuation;
+        }
+    }
+
+    fn joined_token_text(&self, start: usize, end: usize) -> Cow<'a, str> {
+        let text = &self.input[start..end];
+        if text.contains('\\') {
+            Cow::Owned(text.replace("\\\r\n", "").replace("\\\n", ""))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
+    fn continuation_len_at(&self, index: usize) -> usize {
+        let mut len = 0;
+        loop {
+            let rest = &self.input[index + len..];
+            if rest.starts_with("\\\n") {
+                len += "\\\n".len();
+            } else if rest.starts_with("\\\r\n") {
+                len += "\\\r\n".len();
+            } else {
+                return len;
+            }
+        }
     }
 
     fn lex_zsh_hash(&mut self, start: usize, next: char) -> Token {
@@ -738,13 +787,17 @@ impl<'a> ArithmeticParser<'a> {
     fn lex_shell_word(&mut self, start: usize) -> Result<Token> {
         let end = self.scan_shell_word_end(start)?;
         let raw = &self.input[start..end];
-        let mut word = Parser::parse_word_string_with_limits_and_dialect(
+        let (mut word, diagnostics) = Parser::parse_word_string_with_limits_and_dialect(
             raw,
             self.max_depth,
             self.max_fuel,
             self.dialect,
         );
         Parser::rebase_word(&mut word, self.position_at(start));
+        self.nested_diagnostics.extend(Parser::rebased_diagnostics(
+            &diagnostics,
+            self.position_at(start),
+        ));
         self.index = end;
         Ok(Token {
             kind: TokenKind::ShellWord(word),
@@ -1211,12 +1264,18 @@ impl<'a> ArithmeticParser<'a> {
     }
 
     fn consume_str(&mut self, value: &str) -> bool {
-        if self.input[self.index..].starts_with(value) {
-            self.index += value.len();
-            true
-        } else {
-            false
+        let mut index = self.index;
+        for (offset, ch) in value.char_indices() {
+            if offset > 0 {
+                index += self.continuation_len_at(index);
+            }
+            if !self.input[index..].starts_with(ch) {
+                return false;
+            }
+            index += ch.len_utf8();
         }
+        self.index = index;
+        true
     }
 
     fn position_at(&self, index: usize) -> Position {

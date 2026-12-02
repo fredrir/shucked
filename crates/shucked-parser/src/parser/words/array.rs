@@ -770,6 +770,15 @@ impl<'a> Parser<'a> {
         base: Position,
         explicit_kind: Option<ArrayKind>,
     ) -> ArrayExpr {
+        if self.dialect == ShellDialect::Bash
+            && let Some(offset) = super::assignment::bare_paren_group_in_bash_array_element(inner)
+        {
+            let at = base.advanced_by(&inner[..offset]);
+            self.deferred_diagnostics.get_mut().push(ParseDiagnostic {
+                message: "unexpected '(' in array element".to_owned(),
+                span: Span::from_positions(at, at.advanced_by("(")),
+            });
+        }
         let interpretation = Self::subscript_interpretation_from_array_kind(explicit_kind);
         let mut cursor = 0;
         let mut cursor_pos = base;

@@ -203,7 +203,7 @@ impl Session {
             login_shell.refresh();
         }
         self.update_environment_watches();
-        self.workspace_function_index.invalidate();
+        self.workspace_function_index.refresh();
         self.workspace_diagnostics.invalidate_all();
         self.command_service.invalidate();
         self.completion_environment.invalidate();

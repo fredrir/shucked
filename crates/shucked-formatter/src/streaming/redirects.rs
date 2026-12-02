@@ -5,25 +5,11 @@ where
     S: StreamSink,
 {
     pub(super) fn format_redirect_list(&mut self, redirects: &[Redirect]) {
-        let source = self.source();
-        let mut index = 0;
-        let mut wrote_redirect = false;
-        while index < redirects.len() {
-            if wrote_redirect {
+        for (index, redirect) in redirects.iter().enumerate() {
+            if index > 0 {
                 self.write_space();
             }
-            if redirects.get(index + 1).is_some_and(|next| {
-                append_both_redirect_pair_matches_source(&redirects[index], next, source)
-            }) {
-                self.format_append_both_redirect(&redirects[index]);
-                index += 2;
-                wrote_redirect = true;
-                continue;
-            }
-            let redirect = &redirects[index];
             self.format_redirect(redirect);
-            index += 1;
-            wrote_redirect = true;
         }
     }
 
@@ -44,34 +30,22 @@ where
             self.write_text("{");
             self.write_text(name.as_str());
             self.write_text("}");
-        } else if let Some(fd) = redirect.fd
+        } else {
+            self.write_redirect_fd_prefix(redirect, source);
+        }
+
+        self.write_text(redirect_operator_text(redirect, source));
+
+        self.write_redirect_target(redirect, &options, true);
+    }
+
+    fn write_redirect_fd_prefix(&mut self, redirect: &Redirect, source: &str) {
+        if let Some(fd) = redirect.fd
             && (should_render_explicit_fd(fd, redirect.kind)
                 || redirect_source_has_explicit_fd(redirect, source, fd))
         {
             self.write_display(fd);
         }
-
-        self.write_text(match redirect.kind {
-            RedirectKind::Output => ">",
-            RedirectKind::Clobber => ">|",
-            RedirectKind::Append => ">>",
-            RedirectKind::Input => "<",
-            RedirectKind::ReadWrite => "<>",
-            RedirectKind::HereDoc => "<<",
-            RedirectKind::HereDocStrip => "<<-",
-            RedirectKind::HereString => "<<<",
-            RedirectKind::DupOutput => ">&",
-            RedirectKind::DupInput => "<&",
-            RedirectKind::OutputBoth => "&>",
-        });
-
-        self.write_redirect_target(redirect, &options, true);
-    }
-
-    pub(super) fn format_append_both_redirect(&mut self, redirect: &Redirect) {
-        let options = self.options().clone();
-        self.write_text("&>>");
-        self.write_redirect_target(redirect, &options, false);
     }
 
     pub(super) fn write_redirect_target(
@@ -102,10 +76,14 @@ where
         ) {
             self.write_space();
         }
-        if preserve_here_string_indent
-            && matches!(redirect.kind, RedirectKind::HereString)
-            && normalized_target.contains('\n')
-            && !here_string_target_is_multiline_literal(normalized_target)
+        let process_substitution_block = (normalized_target.starts_with("<(\n")
+            || normalized_target.starts_with(">(\n"))
+            && !rendered_shell_text_has_heredoc_tail(normalized_target);
+        if process_substitution_block
+            || preserve_here_string_indent
+                && matches!(redirect.kind, RedirectKind::HereString)
+                && normalized_target.contains('\n')
+                && !here_string_target_is_multiline_literal(normalized_target)
         {
             self.write_text_preserving_current_line_indent(normalized_target);
         } else {
@@ -171,43 +149,43 @@ fn should_preserve_raw_redirect(raw: &str) -> bool {
         || raw.contains("<&/")
 }
 
-pub(super) fn append_both_redirect_pair_matches_source(
-    redirect: &Redirect,
-    next: &Redirect,
-    source: &str,
-) -> bool {
-    if !matches!(redirect.kind, RedirectKind::Append)
-        || redirect.fd.is_some()
-        || redirect.fd_var.is_some()
-    {
-        return false;
-    }
-    if !matches!(next.kind, RedirectKind::DupOutput)
-        || next.fd != Some(2)
-        || next
-            .word_target()
-            .and_then(|word| word.try_static_text(source))
-            .is_none_or(|target| target != "1")
-    {
-        return false;
-    }
-
-    let Some(raw) = raw_redirect_source_slice(redirect, source) else {
-        return false;
+/// The operator as written when it is an alternate spelling of its kind, such as zsh's `>!`.
+fn redirect_operator_text<'a>(redirect: &Redirect, source: &'a str) -> &'a str {
+    let alternates: &[&str] = match redirect.kind {
+        RedirectKind::Clobber => &[">!"],
+        RedirectKind::Append => &[">>|", ">>!"],
+        RedirectKind::OutputBoth => &["&>|", "&>!", ">&|", ">&!"],
+        RedirectKind::AppendBoth => &["&>>|", "&>>!", ">>&", ">>&|", ">>&!"],
+        RedirectKind::Output
+        | RedirectKind::Input
+        | RedirectKind::ReadWrite
+        | RedirectKind::HereDoc
+        | RedirectKind::HereDocStrip
+        | RedirectKind::HereString
+        | RedirectKind::DupOutput
+        | RedirectKind::DupInput => &[],
     };
-    if raw.starts_with("&>>") {
-        return true;
+    let written =
+        source.get(redirect.operator_span.start.offset()..redirect.operator_span.end.offset());
+    if let Some(written) = written
+        && alternates.contains(&written)
+    {
+        return written;
     }
-    if raw.starts_with(">>") {
-        let Some(operator_start) = redirect.span.start.offset().checked_sub(1) else {
-            return false;
-        };
-        return source
-            .as_bytes()
-            .get(operator_start)
-            .is_some_and(|byte| *byte == b'&');
+    match redirect.kind {
+        RedirectKind::Output => ">",
+        RedirectKind::Clobber => ">|",
+        RedirectKind::Append => ">>",
+        RedirectKind::Input => "<",
+        RedirectKind::ReadWrite => "<>",
+        RedirectKind::HereDoc => "<<",
+        RedirectKind::HereDocStrip => "<<-",
+        RedirectKind::HereString => "<<<",
+        RedirectKind::DupOutput => ">&",
+        RedirectKind::DupInput => "<&",
+        RedirectKind::OutputBoth => "&>",
+        RedirectKind::AppendBoth => "&>>",
     }
-    false
 }
 
 fn redirect_target_starts_on_continuation_line(
@@ -234,7 +212,8 @@ fn should_render_explicit_fd(fd: i32, kind: RedirectKind) -> bool {
         | RedirectKind::Clobber
         | RedirectKind::Append
         | RedirectKind::DupOutput
-        | RedirectKind::OutputBoth => fd != 1,
+        | RedirectKind::OutputBoth
+        | RedirectKind::AppendBoth => fd != 1,
         RedirectKind::Input
         | RedirectKind::ReadWrite
         | RedirectKind::HereDoc
@@ -278,6 +257,7 @@ fn normalized_redirect_target(kind: RedirectKind, target: &str) -> &str {
             | RedirectKind::HereDocStrip
             | RedirectKind::HereString
             | RedirectKind::OutputBoth
+            | RedirectKind::AppendBoth
     ) {
         target.trim_start_matches([' ', '\t', '\r'])
     } else {

@@ -35,14 +35,14 @@ fn test_zsh_and_or_brace_groups_allow_same_line_closing_brace() {
     assert_eq!(inner.op, BinaryOp::And);
 
     let (yes_group, yes_redirects) = expect_compound(&inner.right);
-    let AstCompoundCommand::BraceGroup(yes_body) = yes_group else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body: yes_body, .. }) = yes_group else {
         panic!("expected brace group on right side of &&");
     };
     assert!(yes_redirects.is_empty());
     assert_eq!(expect_simple(&yes_body[0]).name.render(input), "echo");
 
     let (no_group, no_redirects) = expect_compound(&outer.right);
-    let AstCompoundCommand::BraceGroup(no_body) = no_group else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body: no_body, .. }) = no_group else {
         panic!("expected brace group on right side of ||");
     };
     assert!(no_redirects.is_empty());
@@ -50,15 +50,22 @@ fn test_zsh_and_or_brace_groups_allow_same_line_closing_brace() {
 }
 
 #[test]
-fn test_zsh_brace_group_command_can_use_right_brace_as_literal_argument_before_closer() {
+fn test_standalone_right_brace_argument_closes_in_zsh_but_is_literal_in_bash() {
     let source = "rbrace() { echo }; }; rbrace\n";
-    let output = Parser::with_dialect(source, ShellDialect::Zsh)
+    assert!(
+        Parser::with_dialect(source, ShellDialect::Zsh)
+            .parse()
+            .is_err()
+    );
+
+    let source = "rbrace() { echo }; }; rbrace\n";
+    let output = Parser::with_dialect(source, ShellDialect::Bash)
         .parse()
         .unwrap();
 
     let function = expect_function(&output.file.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -191,7 +198,7 @@ fn test_parse_zsh_if_with_or_brace_condition_then_compact_prompt_helpers() {
     assert_eq!(condition.op, BinaryOp::Or);
 
     let (group, group_redirects) = expect_compound(&condition.right);
-    let AstCompoundCommand::BraceGroup(body) = group else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = group else {
         panic!("expected brace-group right-hand side");
     };
     assert!(group_redirects.is_empty());
@@ -223,7 +230,7 @@ fn test_parse_zsh_helper_predicate_with_trailing_or_brace_group() {
 
     let function = expect_function(&script.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -233,7 +240,11 @@ fn test_parse_zsh_helper_predicate_with_trailing_or_brace_group() {
     let outer = expect_binary(&body[0]);
     assert_eq!(outer.op, BinaryOp::Or);
     let (group, group_redirects) = expect_compound(&outer.right);
-    let AstCompoundCommand::BraceGroup(fallback_body) = group else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand {
+        body: fallback_body,
+        ..
+    }) = group
+    else {
         panic!("expected trailing brace-group fallback");
     };
     assert!(group_redirects.is_empty());
@@ -278,7 +289,10 @@ fn test_parse_zsh_compact_bind_widgets_helper_before_hook_registration() {
 
     let helper = expect_function(&command.then_branch[1]);
     let (helper_compound, helper_redirects) = expect_compound(helper.body.as_ref());
-    let AstCompoundCommand::BraceGroup(helper_body) = helper_compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand {
+        body: helper_body, ..
+    }) = helper_compound
+    else {
         panic!("expected compact helper body");
     };
     assert!(helper_redirects.is_empty());
@@ -313,7 +327,7 @@ fn test_parse_zsh_top_level_failure_blocks_after_or_lists() {
         assert_eq!(command.op, BinaryOp::Or);
 
         let (group, redirects) = expect_compound(&command.right);
-        let AstCompoundCommand::BraceGroup(body) = group else {
+        let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = group else {
             panic!("expected top-level failure brace group");
         };
         assert!(redirects.is_empty());
@@ -347,4 +361,414 @@ fn test_parse_zsh_parameter_replacements_with_quoted_backslashes() {
     Parser::with_dialect(input, ShellDialect::Zsh)
         .parse()
         .unwrap();
+}
+
+#[test]
+fn test_zsh_array_assignment_may_open_with_a_glued_double_paren() {
+    let input = "trylist=((#a1)\"$file\"(N))\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let command = expect_simple(&script.body[0]);
+    let AssignmentValue::Compound(array) = &command.assignments[0].value else {
+        panic!("expected array assignment");
+    };
+    assert_eq!(array.elements.len(), 1);
+
+    assert!(Parser::new("a=((1))\n").parse().is_err());
+}
+
+#[test]
+fn test_zsh_close_brace_ending_a_word_closes_the_group() {
+    for input in [
+        "{ echo a}\n",
+        "f() { echo a}\n",
+        "{ { echo in; }}\n",
+        "{ echo {a,b}}\n",
+    ] {
+        Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap();
+    }
+
+    for input in [
+        "f() { echo a}; }\n",
+        "echo a}\n",
+        "cut -d} -f1\n",
+        "echo {a,b}}\n",
+        "echo ${x:-a}}\n",
+        "echo \"a\"}\n",
+        "{ echo hi; }# note\n",
+        "{ echo a; }}\n",
+        "echo a=b}\n",
+        "echo a[1]=b}\n",
+        "[[ x == a} ]]\n",
+        "[[ -n a} ]]\n",
+        "[[ x == ${y}} ]]\n",
+    ] {
+        assert!(
+            Parser::with_dialect(input, ShellDialect::Zsh)
+                .parse()
+                .is_err(),
+            "{input:?}"
+        );
+    }
+
+    let input = "echo a}b }x a}(N)\nx=1}\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let command = expect_simple(&script.body[0]);
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|word| word.span.slice(input))
+            .collect::<Vec<_>>(),
+        vec!["a}b", "}x", "a}(N)"]
+    );
+    assert_eq!(
+        expect_simple(&script.body[1]).assignments[0]
+            .span
+            .slice(input),
+        "x=1}"
+    );
+}
+
+#[test]
+fn test_zsh_attached_left_brace_in_command_position_opens_brace_group() {
+    let input = "false || {echo no; return 1}\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+
+    let command = expect_binary(&script.body[0]);
+    assert_eq!(command.op, BinaryOp::Or);
+    let (group, _) = expect_compound(&command.right);
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = group else {
+        panic!("expected brace group on right side of ||");
+    };
+    assert_eq!(body.len(), 2);
+    let echo = expect_simple(&body[0]);
+    assert_eq!(echo.name.render(input), "echo");
+    assert_eq!(echo.args[0].render(input), "no");
+    assert!(matches!(
+        body[1].command,
+        AstCommand::Builtin(AstBuiltinCommand::Return(_))
+    ));
+}
+
+#[test]
+fn test_zsh_attached_left_brace_variants_follow_command_position_rules() {
+    for (input, first_command) in [
+        ("{echo a}\n", Some("echo")),
+        ("{a,b}\n", Some("a,b")),
+        ("{echo a};{echo b}\n", Some("echo")),
+        ("{}\n", None),
+        ("{{echo a} }\n", None),
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        let (group, _) = expect_compound(&script.body[0]);
+        let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = group else {
+            panic!("expected brace group for {input:?}");
+        };
+        match first_command {
+            Some(name) => assert_eq!(expect_simple(&body[0]).name.render(input), name),
+            None => assert!(
+                body.is_empty() || matches!(body[0].command, AstCommand::Compound(..)),
+                "{input:?}"
+            ),
+        }
+    }
+
+    let input = "echo {a,b}\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    assert_eq!(
+        expect_simple(&script.body[0]).args[0].render(input),
+        "{a,b}"
+    );
+}
+
+#[test]
+fn test_attached_left_brace_stays_a_word_with_ignore_braces_and_in_bash() {
+    let input = "{echo a}\n";
+    let output = parse_zsh_with_options(input, |options| {
+        options.ignore_braces = OptionValue::On;
+    });
+    assert!(matches!(output.file.body[0].command, AstCommand::Simple(_)));
+
+    let script = Parser::new(input).parse().unwrap().file;
+    assert!(matches!(script.body[0].command, AstCommand::Simple(_)));
+}
+
+#[test]
+fn test_zsh_nocorrect_stays_a_simple_command_head_like_noglob() {
+    let input = "nocorrect noglob ls *\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+
+    let command = expect_simple(&script.body[0]);
+    assert_eq!(command.name.render(input), "nocorrect");
+    assert_eq!(
+        command
+            .args
+            .iter()
+            .map(|word| word.render(input))
+            .collect::<Vec<_>>(),
+        vec!["noglob", "ls", "*"]
+    );
+}
+
+#[test]
+fn test_zsh_alternate_forms_follow_the_manual() {
+    for input in [
+        "if [[ x ]] echo b; echo after\n",
+        "if (( 1 )) echo b\n",
+        "if { true } echo b\n",
+        "if [[ x ]] { echo b } elif [[ y ]] echo c\n",
+        "if [[ x ]] { echo b } elif [[ y ]]; then echo c; fi\n",
+        "if true; then echo a; elif [[ y ]] { echo c }\n",
+        "for ((i=0;i<2;i++)) echo $i\n",
+        "for ((i=0;i<2;i++)); echo $i\n",
+        "select x in a b; echo $x\n",
+        "select x in a b; { echo $x }\n",
+        "select x (a b) echo $x\n",
+        "select x; echo $x\n",
+        "function f; echo f\n",
+        "function f g echo fg; f\n",
+        "function f(); echo f\n",
+        "while false; { echo b }\n",
+    ] {
+        Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap();
+    }
+
+    for input in [
+        "if [[ x ]] echo b; else echo c\n",
+        "if [[ x ]] { echo b } else echo c\n",
+        "if true echo b\n",
+        "if [[ x ]]\n{ echo b }\n",
+        "if [[ x ]] { echo b } always { echo c }\n",
+        "while [[ -z x ]] { echo b } always { echo c }\n",
+        "setopt noshortloops\nif [[ x ]] echo b\n",
+        "setopt noshortloops\nif [[ x ]] { echo b }\n",
+        "setopt noshortloops\nfor ((i=0;i<1;i++)) echo f\n",
+        "setopt noshortloops\nselect x in a; echo s\n",
+        "setopt noshortloops\nfunction g echo g\n",
+    ] {
+        assert!(
+            Parser::with_dialect(input, ShellDialect::Zsh)
+                .parse()
+                .is_err(),
+            "{input:?}"
+        );
+    }
+
+    let input = "if true; then echo a; elif [[ y ]] echo c\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::If(command) = compound else {
+        panic!("expected if command");
+    };
+    assert!(matches!(command.syntax, IfSyntax::Mixed { fi_span: None }));
+    assert!(matches!(
+        command.branch_syntax.as_slice(),
+        [IfBranchSyntax::Then { .. }, IfBranchSyntax::Short]
+    ));
+    assert_eq!(command.span.slice(input), input.trim_end());
+}
+
+#[test]
+fn test_zsh_accepts_empty_compound_bodies_that_bash_rejects() {
+    for input in [
+        "{ }\n",
+        "{\n  # only a comment\n}\n",
+        "{ ; }\n",
+        "if a; then fi\n",
+        "if a; then\n  # c\nfi\n",
+        "if a; then b; elif c; then fi\n",
+        "if a; then b; elif c; then else fi\n",
+        "if a; then b; else fi\n",
+        "while a; do done\n",
+        "until a; do done\n",
+        "for x in a b; do done\n",
+        "for ((;;)) do done\n",
+        "select x in a b; do done\n",
+        "f() { }\n",
+        "( )\n",
+        "( ; )\n",
+        "f() ( )\n",
+        "if ; then :; fi\n",
+        "if then :; fi\n",
+        "while do :; done\n",
+        "while ; do :; done\n",
+        ";\n",
+        "; echo a\n",
+        "echo a; ; echo b\n",
+        "{ ; echo a; }\n",
+        "if true; then ; echo a; fi\n",
+        "case x in x) ; echo a;; esac\n",
+        "( ! )\n",
+        "! && echo a\n",
+        "if ! then :; fi\n",
+    ] {
+        let output = Parser::with_dialect(input, ShellDialect::Zsh).parse();
+        assert!(
+            output.is_ok(),
+            "zsh should accept {input:?}: {:?}",
+            output.diagnostics
+        );
+        assert!(
+            Parser::with_dialect(input, ShellDialect::Bash)
+                .parse()
+                .is_err(),
+            "bash should reject {input:?}"
+        );
+    }
+
+    for input in ["! !\n", "echo a | ! cat\n", "( ! & )\n"] {
+        assert!(
+            Parser::with_dialect(input, ShellDialect::Zsh)
+                .parse()
+                .is_err(),
+            "zsh should reject {input:?}"
+        );
+    }
+
+    for input in [
+        "{ } always { }\n",
+        "for x (a b) { }\n",
+        "for x (a b) do done\n",
+        "repeat 3 do done\n",
+        "repeat 3 { }\n",
+        "repeat 3; do done\n",
+        "if (a) { } elif (b) { } else { }\n",
+        "while (a) { }\n",
+        "foreach x (a) { }\n",
+        "f() ( )\n",
+    ] {
+        let output = Parser::with_dialect(input, ShellDialect::Zsh).parse();
+        assert!(
+            output.is_ok(),
+            "zsh should accept {input:?}: {:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
+fn test_zsh_empty_bodies_produce_empty_sequences() {
+    let input = "if a; then fi\n{ }\n( )\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::If(command) = compound else {
+        panic!("expected if command");
+    };
+    assert!(command.then_branch.is_empty());
+
+    let (compound, _) = expect_compound(&script.body[1]);
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
+        panic!("expected brace group");
+    };
+    assert!(body.is_empty());
+
+    let (compound, _) = expect_compound(&script.body[2]);
+    let AstCompoundCommand::Subshell(SubshellCommand { body, .. }) = compound else {
+        panic!("expected empty subshell, not an anonymous function");
+    };
+    assert!(body.is_empty());
+}
+
+#[test]
+fn test_zsh_attached_parens_still_start_anonymous_function() {
+    let input = "() echo hi\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    expect_anonymous_function(&script.body[0]);
+}
+
+#[test]
+fn test_zsh_triple_paren_opens_subshell_around_arithmetic_command() {
+    let input = "if ((( a )) && [[ -n x ]]); then :; fi\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::If(command) = compound else {
+        panic!("expected if command");
+    };
+    let (subshell, _) = expect_compound(&command.condition[0]);
+    let AstCompoundCommand::Subshell(SubshellCommand { body, .. }) = subshell else {
+        panic!("expected subshell condition");
+    };
+    let list = expect_binary(&body[0]);
+    assert_eq!(list.op, BinaryOp::And);
+    let (left, _) = expect_compound(&list.left);
+    let AstCompoundCommand::Arithmetic(arithmetic) = left else {
+        panic!("expected arithmetic command inside subshell");
+    };
+    assert_eq!(arithmetic.span.slice(input), "(( a ))");
+    let (right, _) = expect_compound(&list.right);
+    assert!(matches!(right, AstCompoundCommand::Conditional(_)));
+}
+
+#[test]
+fn test_zsh_double_paren_is_arithmetic_only_when_first_unbalanced_close_is_doubled() {
+    for (input, arithmetic_text) in [
+        ("((( a )))\n", "((( a )))"),
+        ("((((1))))\n", "((((1))))"),
+        ("((( a ) + 1 ))\n", "((( a ) + 1 ))"),
+        ("((echo a))\n", "((echo a))"),
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        let (compound, _) = expect_compound(&script.body[0]);
+        let AstCompoundCommand::Arithmetic(command) = compound else {
+            panic!("expected arithmetic command for {input:?}");
+        };
+        assert_eq!(command.span.slice(input), arithmetic_text);
+    }
+
+    for input in [
+        "( ((a)) )\n",
+        "(((a)) )\n",
+        "((echo hi) )\n",
+        "((echo a); (echo b))\n",
+        "((1);(2))\n",
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        let (compound, _) = expect_compound(&script.body[0]);
+        assert!(
+            matches!(compound, AstCompoundCommand::Subshell(_)),
+            "expected subshell for {input:?}"
+        );
+    }
 }

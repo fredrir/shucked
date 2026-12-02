@@ -109,11 +109,10 @@ impl<'a> Lexer<'a> {
     pub(in crate::parser) fn read_dollar_single_quoted_segment(
         &mut self,
     ) -> Result<LexedWordSegment<'a>, LexerError> {
-        debug_assert_eq!(self.peek_char(), Some('$'));
-        debug_assert_eq!(self.second_char(), Some('\''));
+        debug_assert_eq!(self.dollar_quote_after_continuations(), Some('\''));
 
         let wrapper_start = self.current_position();
-        self.consume_ascii_chars(2); // consume $'
+        self.consume_dollar_quote_opener();
         let content_start = self.current_position();
         let mut out = String::with_capacity(16);
 
@@ -291,15 +290,14 @@ impl<'a> Lexer<'a> {
         dollar: bool,
     ) -> Result<LexedWordSegment<'a>, LexerError> {
         if dollar {
-            debug_assert_eq!(self.peek_char(), Some('$'));
-            debug_assert_eq!(self.second_char(), Some('"'));
+            debug_assert_eq!(self.dollar_quote_after_continuations(), Some('"'));
         } else {
             debug_assert_eq!(self.peek_char(), Some('"'));
         }
 
         let wrapper_start = self.current_position();
         if dollar {
-            self.consume_ascii_chars(2); // consume $"
+            self.consume_dollar_quote_opener();
         } else {
             self.consume_ascii_chars(1); // consume opening "
         }
@@ -421,6 +419,10 @@ impl<'a> Lexer<'a> {
                 '$' => {
                     Self::push_capture_char(&mut content, '$');
                     self.advance();
+                    if self.peek_char() == Some('\\') && self.second_char() == Some('\n') {
+                        borrowable = false;
+                        self.skip_line_continuations_into(&mut content, content_start);
+                    }
                     if self.peek_char() == Some('(') {
                         if self.second_char() == Some('(') {
                             self.read_arithmetic_expansion_into(&mut content);
@@ -432,8 +434,17 @@ impl<'a> Lexer<'a> {
                     } else if self.peek_char() == Some('{') {
                         Self::push_capture_char(&mut content, '{');
                         self.advance();
-                        borrowable &=
-                            self.read_param_expansion_into(&mut content, content_start, true);
+                        borrowable &= self
+                            .read_param_expansion_into(&mut content, content_start, true)
+                            .map_err(|kind| {
+                                let kind = match kind {
+                                    LexerErrorKind::ParameterExpansion => {
+                                        LexerErrorKind::DoubleQuote
+                                    }
+                                    kind => kind,
+                                };
+                                LexerError::new(kind, wrapper_start)
+                            })?;
                     }
                     content_end = self.current_position();
                 }

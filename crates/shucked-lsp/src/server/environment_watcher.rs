@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam::channel::{Sender, bounded};
 use notify::{EventKind, RecursiveMode, Watcher};
@@ -47,17 +47,14 @@ impl EnvironmentWatcher {
                     tracing::warn!("host filesystem watches unavailable; using periodic refresh");
                     return;
                 };
+                let started = SystemTime::now();
                 let mut watched = BTreeSet::new();
-                let mut observed = None;
+                let mut observed = BTreeMap::new();
                 let mut pending = None;
-                let mut revalidate = false;
                 let mut last_registration = Instant::now() - Duration::from_secs(30);
                 loop {
                     match receiver.recv_timeout(Duration::from_millis(100)) {
-                        Ok(()) => {
-                            last_registration = Instant::now() - Duration::from_secs(2);
-                            revalidate = true;
-                        }
+                        Ok(()) => last_registration = Instant::now() - Duration::from_secs(2),
                         Err(crossbeam::channel::RecvTimeoutError::Disconnected) => return,
                         Err(crossbeam::channel::RecvTimeoutError::Timeout) => {}
                     }
@@ -105,16 +102,11 @@ impl EnvironmentWatcher {
                             }
                         }
                         let fingerprint = fingerprints(&desired);
-                        let metadata_changed = observed
-                            .as_ref()
-                            .is_some_and(|previous| previous != &fingerprint);
-                        observed = Some(fingerprint);
-                        last_registration = Instant::now();
                         // Inputs can change between analysis and native watch registration.
-                        let registration_changed = std::mem::take(&mut revalidate);
-                        if (registration_changed || metadata_changed)
-                            && client.environment_changed().is_err()
-                        {
+                        let changed = inputs_changed(&observed, &fingerprint, started);
+                        observed = fingerprint;
+                        last_registration = Instant::now();
+                        if changed && client.environment_changed().is_err() {
                             return;
                         }
                     }
@@ -148,7 +140,7 @@ impl EnvironmentWatcher {
 struct Fingerprint {
     directory: bool,
     length: u64,
-    modified: Option<std::time::SystemTime>,
+    modified: Option<SystemTime>,
     permissions: u32,
 }
 
@@ -174,6 +166,28 @@ fn fingerprints(paths: &BTreeSet<PathBuf>) -> BTreeMap<PathBuf, Option<Fingerpri
             (path.clone(), fingerprint)
         })
         .collect()
+}
+
+/// A known input changed, or a newly watched one (or the directory that would
+/// hold it) was modified after `since`, so an earlier analysis may be stale.
+fn inputs_changed(
+    previous: &BTreeMap<PathBuf, Option<Fingerprint>>,
+    current: &BTreeMap<PathBuf, Option<Fingerprint>>,
+    since: SystemTime,
+) -> bool {
+    current
+        .iter()
+        .any(|(path, fingerprint)| match previous.get(path) {
+            Some(before) => before != fingerprint,
+            None => {
+                let modified = match fingerprint {
+                    Some(fingerprint) => fingerprint.modified,
+                    None => existing_directory(path)
+                        .and_then(|directory| directory.metadata().ok()?.modified().ok()),
+                };
+                modified.is_none_or(|modified| modified >= since)
+            }
+        })
 }
 
 fn existing_directory(path: &Path) -> Option<PathBuf> {

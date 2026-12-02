@@ -87,6 +87,57 @@ fn test_zsh_empty_while_body_is_allowed() {
 }
 
 #[test]
+fn test_zsh_short_loop_bodies_follow_shell_rules() {
+    let input = "while (false) echo a && echo b; echo after\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    assert_eq!(script.body.len(), 2);
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::While(command) = compound else {
+        panic!("expected while loop");
+    };
+    assert_eq!(command.body.len(), 1);
+    assert_eq!(command.body[0].span.slice(input), "echo a && echo b");
+
+    let input = "while\n  (( i++ ))\n(( i < 3 )); do echo $i; done\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::While(command) = compound else {
+        panic!("expected while loop");
+    };
+    assert_eq!(
+        command.condition.len(),
+        2,
+        "a newline separates condition commands"
+    );
+    assert!(command.done_span.is_some());
+
+    for input in [
+        "until (true) echo b | cat\n",
+        "while [[ -n \"\" ]] echo b\n",
+        "while false; echo b\n",
+        "f() { while false; echo b }\n",
+        "( while false; echo b )\n",
+        "for x (a b) echo $x; echo after\n",
+        "for x in a b; echo $x; echo after\n",
+        "repeat 2 echo a; echo b\n",
+        "f() echo f; f\n",
+    ] {
+        Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap();
+    }
+    for input in ["while (false) echo b\n", "while false; echo b\n"] {
+        assert!(Parser::new(input).parse().is_err(), "bash {input:?}");
+    }
+}
+
+#[test]
 fn test_empty_for_body_rejected() {
     let parser = Parser::new("for i in 1 2 3; do\ndone");
     assert!(parser.parse().is_err(), "empty for body should be rejected");
@@ -400,7 +451,7 @@ fn test_parse_arithmetic_for_accepts_brace_group_body() {
     assert_eq!(command.body.len(), 1);
 
     let (body_compound, body_redirects) = expect_compound(&command.body[0]);
-    let AstCompoundCommand::BraceGroup(body) = body_compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = body_compound else {
         panic!("expected brace-group loop body");
     };
     assert!(body_redirects.is_empty());
@@ -446,7 +497,11 @@ fn test_parse_zsh_while_condition_keeps_brace_group_before_do_boundary() {
     );
 
     let (group, group_redirects) = expect_compound(&command.condition[1]);
-    let AstCompoundCommand::BraceGroup(condition_body) = group else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand {
+        body: condition_body,
+        ..
+    }) = group
+    else {
         panic!("expected brace group in while condition");
     };
     assert!(group_redirects.is_empty());
@@ -523,7 +578,7 @@ fn test_parse_zsh_while_loop_with_brace_body() {
     );
     assert_eq!(command.body.len(), 1);
     let (body_compound, body_redirects) = expect_compound(&command.body[0]);
-    let AstCompoundCommand::BraceGroup(body) = body_compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = body_compound else {
         panic!("expected brace-group loop body");
     };
     assert!(body_redirects.is_empty());

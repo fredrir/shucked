@@ -500,6 +500,7 @@ impl<'a> Parser<'a> {
         brace_body_start: Position,
         var_name: &str,
     ) -> WordPart {
+        Self::skip_line_continuations(chars, cursor);
         if let Some(c) = chars.peek().copied() {
             match c {
                 ':' => {
@@ -515,6 +516,12 @@ impl<'a> Parser<'a> {
                     }
 
                     Self::next_word_char_unwrap(chars, cursor);
+                    if matches!(
+                        Self::char_after_continuations(chars),
+                        Some('-' | '=' | '+' | '?')
+                    ) {
+                        Self::skip_line_continuations(chars, cursor);
+                    }
                     match chars.peek() {
                         Some(&'-') | Some(&'=') | Some(&'+') | Some(&'?') => {
                             let op_char = Self::next_word_char_unwrap(chars, cursor);
@@ -564,7 +571,8 @@ impl<'a> Parser<'a> {
                 }
                 '#' => {
                     Self::next_word_char_unwrap(chars, cursor);
-                    let longest = Self::consume_word_char_if(chars, cursor, '#');
+                    let longest =
+                        Self::consume_word_char_after_continuations_if(chars, cursor, '#');
                     let operand_text = self.read_brace_operand(chars, cursor, source_backed);
                     let pattern = self.pattern_from_source_text(&operand_text);
                     let operator = if longest {
@@ -581,7 +589,8 @@ impl<'a> Parser<'a> {
                 }
                 '%' => {
                     Self::next_word_char_unwrap(chars, cursor);
-                    let longest = Self::consume_word_char_if(chars, cursor, '%');
+                    let longest =
+                        Self::consume_word_char_after_continuations_if(chars, cursor, '%');
                     let operand_text = self.read_brace_operand(chars, cursor, source_backed);
                     let pattern = self.pattern_from_source_text(&operand_text);
                     let operator = if longest {
@@ -598,7 +607,8 @@ impl<'a> Parser<'a> {
                 }
                 '/' => {
                     Self::next_word_char_unwrap(chars, cursor);
-                    let replace_all = Self::consume_word_char_if(chars, cursor, '/');
+                    let replace_all =
+                        Self::consume_word_char_after_continuations_if(chars, cursor, '/');
                     let pattern_text = self.read_replacement_pattern(chars, cursor, source_backed);
                     let pattern = self.pattern_from_source_text(&pattern_text);
                     let (replacement, consumed_closing_brace) =
@@ -646,11 +656,12 @@ impl<'a> Parser<'a> {
                 }
                 '^' => {
                     Self::next_word_char_unwrap(chars, cursor);
-                    let operator = if Self::consume_word_char_if(chars, cursor, '^') {
-                        ParameterOp::UpperAll
-                    } else {
-                        ParameterOp::UpperFirst
-                    };
+                    let operator =
+                        if Self::consume_word_char_after_continuations_if(chars, cursor, '^') {
+                            ParameterOp::UpperAll
+                        } else {
+                            ParameterOp::UpperFirst
+                        };
                     let operand = if Self::consume_word_char_if(chars, cursor, '}') {
                         None
                     } else {
@@ -665,11 +676,12 @@ impl<'a> Parser<'a> {
                 }
                 ',' => {
                     Self::next_word_char_unwrap(chars, cursor);
-                    let operator = if Self::consume_word_char_if(chars, cursor, ',') {
-                        ParameterOp::LowerAll
-                    } else {
-                        ParameterOp::LowerFirst
-                    };
+                    let operator =
+                        if Self::consume_word_char_after_continuations_if(chars, cursor, ',') {
+                            ParameterOp::LowerAll
+                        } else {
+                            ParameterOp::LowerFirst
+                        };
                     let operand = if Self::consume_word_char_if(chars, cursor, '}') {
                         None
                     } else {
@@ -756,6 +768,7 @@ impl<'a> Parser<'a> {
         let mut length_start = None;
         let mut parameter_brace_depth = 0usize;
         let mut literal_brace_depth = 0usize;
+        let counts_bare_braces = self.zsh_parameter_counts_bare_braces();
         let mut in_single = false;
         let mut in_double = false;
         let mut double_quote_parameter_depth = 0usize;
@@ -811,7 +824,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 '{' if !in_single && !in_double => {
-                    literal_brace_depth += 1;
+                    if counts_bare_braces {
+                        literal_brace_depth += 1;
+                    }
                     let consumed = Self::next_word_char_unwrap(chars, cursor);
                     if let Some(text) = length_text.as_mut().or(offset_text.as_mut()) {
                         text.push(consumed);
@@ -883,6 +898,49 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Consumes a `(...)` group through its matching `)`, so braces in a `$(...)` body stay inside it.
+    fn consume_parenthesized_body(
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        cursor: &mut Position,
+        mut text: Option<&mut String>,
+    ) {
+        let mut depth = 0usize;
+        let mut quote = None;
+        while let Some(ch) = Self::next_word_char(chars, cursor) {
+            if let Some(text) = text.as_deref_mut() {
+                text.push(ch);
+            }
+            match (quote, ch) {
+                (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+                (Some('\''), _) => {}
+                (_, '\\') => {
+                    if let Some(escaped) = Self::next_word_char(chars, cursor)
+                        && let Some(text) = text.as_deref_mut()
+                    {
+                        text.push(escaped);
+                    }
+                }
+                (_, '$') if chars.peek() == Some(&'{') => {
+                    Self::consume_braced_parameter_body(chars, cursor, text.as_deref_mut());
+                }
+                (None, '\'' | '"') => quote = Some(ch),
+                (None, '(') => depth += 1,
+                (None, ')') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// An unquoted bare `{` nests inside `${...}` in zsh; bash and double-quoted zsh keep it as text.
+    fn zsh_parameter_counts_bare_braces(&self) -> bool {
+        self.dialect == ShellDialect::Zsh && !self.brace_operand_single_quotes_literal
+    }
+
     /// Read operand for brace expansion (everything until closing brace)
     pub(in crate::parser) fn read_brace_operand(
         &self,
@@ -892,9 +950,10 @@ impl<'a> Parser<'a> {
     ) -> SourceText {
         let start = *cursor;
         let mut depth = 1;
-        let mut literal_brace_depth = 0usize;
+        let counts_bare_braces = self.zsh_parameter_counts_bare_braces();
         let mut in_single = false;
         let mut in_double = false;
+        let mut in_backtick = false;
         let mut double_quote_depth = 0usize;
         let mut escaped = false;
         let use_source = source_backed && self.brace_operand_starts_at_source(chars, *cursor);
@@ -928,6 +987,19 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
+            if in_backtick {
+                let ch = Self::next_word_char_unwrap(chars, cursor);
+                if let Some(operand) = operand.as_mut() {
+                    operand.push(ch);
+                }
+                match ch {
+                    '`' => in_backtick = false,
+                    '\\' => escaped = true,
+                    _ => {}
+                }
+                continue;
+            }
+
             match c {
                 '\\' if !in_single => {
                     escaped = true;
@@ -936,7 +1008,14 @@ impl<'a> Parser<'a> {
                         operand.push(ch);
                     }
                 }
-                '\'' if !in_double => {
+                '`' if !in_single => {
+                    in_backtick = true;
+                    let ch = Self::next_word_char_unwrap(chars, cursor);
+                    if let Some(operand) = operand.as_mut() {
+                        operand.push(ch);
+                    }
+                }
+                '\'' if !in_double && !self.brace_operand_single_quotes_literal => {
                     in_single = !in_single;
                     let ch = Self::next_word_char_unwrap(chars, cursor);
                     if let Some(operand) = operand.as_mut() {
@@ -962,29 +1041,20 @@ impl<'a> Parser<'a> {
                         if let Some(operand) = operand.as_mut() {
                             operand.push(brace);
                         }
+                    } else if chars.peek() == Some(&'(') {
+                        Self::consume_parenthesized_body(chars, cursor, operand.as_mut());
                     }
                 }
                 '{' if !in_single && !in_double => {
-                    literal_brace_depth += 1;
+                    if counts_bare_braces {
+                        depth += 1;
+                    }
                     let ch = Self::next_word_char_unwrap(chars, cursor);
                     if let Some(operand) = operand.as_mut() {
                         operand.push(ch);
                     }
                 }
                 '}' if !in_single && (!in_double || depth > double_quote_depth) => {
-                    if depth == 1 && literal_brace_depth > 0 {
-                        let mut remaining = chars.clone();
-                        remaining.next();
-                        if Self::brace_operand_has_later_top_level_closer(remaining, depth) {
-                            literal_brace_depth -= 1;
-                            let ch = Self::next_word_char_unwrap(chars, cursor);
-                            if let Some(operand) = operand.as_mut() {
-                                operand.push(ch);
-                            }
-                            continue;
-                        }
-                    }
-
                     if depth == 1 {
                         let end = *cursor;
                         Self::next_word_char_unwrap(chars, cursor);
@@ -1028,51 +1098,6 @@ impl<'a> Parser<'a> {
             return false;
         };
         source_suffix.starts_with(first)
-    }
-
-    pub(in crate::parser) fn brace_operand_has_later_top_level_closer(
-        mut chars: std::iter::Peekable<std::str::Chars<'_>>,
-        target_depth: usize,
-    ) -> bool {
-        let mut depth = target_depth;
-        let mut in_single = false;
-        let mut in_double = false;
-        let mut double_quote_depth = 0usize;
-        let mut escaped = false;
-
-        while let Some(ch) = chars.next() {
-            if ch == '\x00' {
-                chars.next();
-                continue;
-            }
-
-            if escaped {
-                escaped = false;
-                continue;
-            }
-
-            match ch {
-                '\\' if !in_single => escaped = true,
-                '\'' if !in_double => in_single = !in_single,
-                '"' if !in_single => {
-                    in_double = !in_double;
-                    double_quote_depth = if in_double { depth } else { 0 };
-                }
-                '$' if !in_single && chars.peek() == Some(&'{') => {
-                    chars.next();
-                    depth += 1;
-                }
-                '}' if !in_single && (!in_double || depth > double_quote_depth) => {
-                    if depth == target_depth {
-                        return true;
-                    }
-                    depth -= 1;
-                }
-                _ => {}
-            }
-        }
-
-        false
     }
 }
 

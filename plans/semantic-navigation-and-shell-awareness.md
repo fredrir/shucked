@@ -306,27 +306,29 @@ increment, P2 is worthwhile but can wait.
   every zsh-backed completion test (Rust and Python) was skipped there; the
   gating and worker-lifetime changes are covered by fixture-based unit tests
   and need a run on a host with zsh.
-- The Python protocol suite (`tests/lsp`) has 8 tests that fail identically on
+- The Python protocol suite (`tests/lsp`) had 8 tests that failed identically on
   a build of the branch base commit in the same container: the two
   `test_native_completion.py` cases and all three `test_completion_relevance.py`
-  variants need the zsh engine, and three `test_command_intelligence.py` cases
-  (missing-command fix, dynamic dispatch, file-scoped declarations) depend on
-  diagnostics arriving within fixed timeouts; `test_sourced_functions_resolve_with_shared_hover`
-  passes or fails run to run on both builds because the first hover races the
-  workspace index build. Those tests should wait for an explicit readiness
-  signal rather than a timeout.
+  variants need the zsh engine. The three `test_command_intelligence.py` cases
+  (missing-command fix, dynamic dispatch, file-scoped declarations) and
+  `test_sourced_functions_resolve_with_shared_hover` were later traced to the
+  environment watcher refreshing everything after each watch registration,
+  which discarded the workspace index and command diagnostics mid-request, and
+  to the dynamic-dispatch behaviour below; both are fixed.
 - `tests/lsp/test_command_intelligence.py::test_dynamic_commands_and_guarded_dependencies_do_not_warn`
-  also documents a behaviour worth revisiting: a dynamic command name (`"$COMMAND"`)
-  marks the workspace function environment unknown, and the command handler
-  turns that into an uncertain environment for every later site, so
-  `optional-tool` resolves as Unknown instead of Missing. Deciding whether a
-  dynamic dispatch should suppress later missing-command diagnostics is a
-  product question for the environment model (see `commands.rs` around the
-  "Workspace function binding depends on source or execution context" detail).
-- `crates/shucked-lsp/tests/manual.rs` cross-file navigation tests are
-  nondeterministic in that environment (the same test passes and fails across
-  runs at the branch base as well); they should get an explicit "index ready"
-  synchronisation before they gate releases.
+  also documents a behaviour worth revisiting: a dynamic command name marks the
+  workspace function environment unknown, and the command handler turns that
+  into an uncertain environment for every later site, so later missing commands
+  resolve as Unknown instead of Missing. A quoted, single-field name without
+  operands (`"$COMMAND"`) no longer does this unless a function is already
+  visible, since it cannot reach `eval` or `source`. Deciding whether other
+  dynamic dispatch (operands, unquoted or splitting names) should suppress later
+  missing-command diagnostics is still a product question for the environment
+  model (see `commands.rs` around the "Workspace function binding depends on
+  source or execution context" detail).
+- `crates/shucked-lsp/tests/manual.rs` cross-file navigation tests were
+  nondeterministic because an environment refresh abandoned in-flight index
+  builds; requests now finish against their own snapshot.
 
 - No macOS acceptance run exists in CI; the completion fixes above were validated
   with the Linux toolchain and unit tests. A macOS arm64 and an Intel run of

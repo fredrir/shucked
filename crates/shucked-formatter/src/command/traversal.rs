@@ -39,7 +39,8 @@ pub(super) fn for_each_compound_child(
             }
         }
         CompoundCommand::Select(command) => visitor(CompoundChild::Sequence(&command.body)),
-        CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
+        CompoundCommand::Subshell(SubshellCommand { body: commands, .. })
+        | CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => {
             visitor(CompoundChild::Sequence(commands));
         }
         CompoundCommand::Arithmetic(_) | CompoundCommand::Conditional(_) => {}

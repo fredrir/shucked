@@ -1,11 +1,12 @@
 use shucked_ast::{
     AnonymousFunctionCommand, ArithmeticExpr, ArithmeticExprNode, ArithmeticLvalue, Assignment,
-    AssignmentValue, BourneParameterExpansion, Command, CompoundCommand, ConditionalExpr,
-    DeclClause, DeclOperand, File, FunctionDef, Heredoc, HeredocBody, HeredocBodyPart,
-    HeredocBodyPartNode, ParameterExpansion, ParameterExpansionSyntax, ParameterOp, Pattern,
-    PatternPart, PatternPartNode, Redirect, RedirectTarget, SourceText, Stmt, StmtSeq, Subscript,
-    VarRef, Word, WordPart, WordPartNode, ZshExpansionOperation, ZshExpansionTarget,
-    ZshGlobQualifier, ZshGlobQualifierGroup, ZshGlobSegment, ZshParameterExpansion,
+    AssignmentValue, BourneParameterExpansion, BraceGroupCommand, Command, CompoundCommand,
+    ConditionalExpr, DeclClause, DeclOperand, File, FunctionDef, Heredoc, HeredocBody,
+    HeredocBodyPart, HeredocBodyPartNode, ParameterExpansion, ParameterExpansionSyntax,
+    ParameterOp, Pattern, PatternPart, PatternPartNode, Redirect, RedirectTarget, SourceText, Stmt,
+    StmtSeq, Subscript, SubshellCommand, VarRef, Word, WordPart, WordPartNode,
+    ZshExpansionOperation, ZshExpansionTarget, ZshGlobQualifier, ZshGlobQualifierGroup,
+    ZshGlobSegment, ZshParameterExpansion,
 };
 
 use crate::command::{

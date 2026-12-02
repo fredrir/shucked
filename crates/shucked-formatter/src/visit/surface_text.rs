@@ -189,14 +189,18 @@ fn walk_zsh_parameter_expansion_surface_source_texts_mut<V: AstVisitorMut + ?Siz
     visitor: &mut V,
     syntax: &mut ZshParameterExpansion,
 ) -> usize {
-    match &mut syntax.target {
+    let mut changes = match &mut syntax.target {
         ZshExpansionTarget::Reference(reference) => {
             walk_var_ref_surface_source_texts_mut(visitor, reference)
         }
         ZshExpansionTarget::Word(word) => walk_word_surface_source_texts_mut(visitor, word),
         ZshExpansionTarget::Nested(parameter) => visitor.visit_parameter_expansion(parameter),
         ZshExpansionTarget::Empty => 0,
+    };
+    for subscript in &mut syntax.chained_subscripts {
+        changes += walk_subscript_surface_source_texts_mut(visitor, subscript);
     }
+    changes
 }
 
 fn walk_parameter_op_surface_source_texts_mut<V: AstVisitorMut + ?Sized>(

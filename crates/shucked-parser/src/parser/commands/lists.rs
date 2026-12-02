@@ -36,8 +36,8 @@ impl<'a> Parser<'a> {
                     let Some((alias_name, value)) = arg.split_once('=') else {
                         continue;
                     };
-                    self.aliases
-                        .insert(alias_name.to_string(), self.compile_alias_definition(value));
+                    let definition = self.compile_alias_definition(value);
+                    Arc::make_mut(&mut self.aliases).insert(alias_name.to_string(), definition);
                 }
             }
             "unalias" => {
@@ -47,9 +47,9 @@ impl<'a> Parser<'a> {
                     };
                     match arg.as_str() {
                         "--" => {}
-                        "-a" => self.aliases.clear(),
+                        "-a" => Arc::make_mut(&mut self.aliases).clear(),
                         _ => {
-                            self.aliases.remove(arg.as_str());
+                            Arc::make_mut(&mut self.aliases).remove(arg.as_str());
                         }
                     }
                 }
@@ -82,10 +82,42 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| self.error("expected command"))
     }
 
-    pub(super) fn skip_command_separators(&mut self) -> Result<()> {
+    /// Like [`Self::parse_command_list_required`], but another command may only follow a separator.
+    pub(in crate::parser) fn parse_separated_command_list(&mut self) -> Result<Vec<Stmt>> {
+        let stmts = self.parse_command_list_required()?;
+        self.require_separator_after(&stmts)?;
+        Ok(stmts)
+    }
+
+    pub(in crate::parser) fn require_separator_after(&self, stmts: &[Stmt]) -> Result<()> {
+        if stmts.last().is_none_or(|stmt| stmt.terminator.is_none())
+            && self.current_token_starts_command()
+        {
+            return Err(self.error("expected ';' or newline before command"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::parser) fn current_token_starts_command(&self) -> bool {
+        match self.current_token_kind {
+            Some(kind) if kind.is_word_like() => !self
+                .current_keyword()
+                .is_some_and(|keyword| self.is_non_command_keyword(keyword)),
+            Some(
+                TokenKind::LeftParen
+                | TokenKind::DoubleLeftParen
+                | TokenKind::LeftBrace
+                | TokenKind::DoubleLeftBracket,
+            ) => true,
+            _ => false,
+        }
+    }
+
+    /// Skips blank lines, plus the empty commands zsh allows between `;` separators.
+    pub(in crate::parser) fn skip_command_separators(&mut self) -> Result<()> {
         loop {
             self.skip_newlines()?;
-            if self.at(TokenKind::Semicolon) {
+            if self.at(TokenKind::Semicolon) && self.dialect == ShellDialect::Zsh {
                 self.advance();
                 continue;
             }
@@ -173,20 +205,16 @@ impl<'a> Parser<'a> {
             } else if allow_empty_tail {
                 if self
                     .current_keyword()
-                    .is_some_and(Self::is_non_command_keyword)
+                    .is_some_and(|keyword| self.is_non_command_keyword(keyword))
                 {
-                    if matches!(terminator, StmtTerminator::Background(_)) {
-                        current.terminator = Some(terminator);
-                        current.terminator_span = Some(operator_span);
-                        stmts.push(current);
-                        return Ok(Some(stmts));
-                    }
-                    break;
+                    current.terminator = Some(terminator);
+                    current.terminator_span = Some(operator_span);
+                    stmts.push(current);
+                    return Ok(Some(stmts));
                 }
-                if matches!(
-                    self.current_token_kind,
-                    Some(TokenKind::Semicolon | TokenKind::Newline)
-                ) {
+                if self.at(TokenKind::Newline)
+                    || self.at(TokenKind::Semicolon) && self.dialect == ShellDialect::Zsh
+                {
                     self.advance();
                 }
                 current.terminator = Some(terminator);
@@ -209,9 +237,26 @@ impl<'a> Parser<'a> {
         let start_span = self.current_span;
 
         // Check for pipeline negation: `! command`
-        let negated = self.at(TokenKind::Word) && self.current_word_str() == Some("!");
+        let negated = self.at_bang_word();
         if negated {
             self.advance();
+            if self.bare_bang_ends_pipeline() {
+                let empty = Command::Simple(SimpleCommand {
+                    name: Word::literal(""),
+                    args: SmallVec::new(),
+                    redirects: SmallVec::new(),
+                    assignments: SmallVec::new(),
+                    arithmetic_args: Vec::new(),
+                    span: start_span,
+                });
+                let mut stmt = Self::lower_non_sequence_command_to_stmt(empty);
+                stmt.negated = true;
+                stmt.span = start_span;
+                return Ok(Some(stmt));
+            }
+            if self.dialect == ShellDialect::Zsh && self.at_bang_word() {
+                return Err(self.error("expected command after !"));
+            }
         }
 
         let mut stmt = match self.parse_command()? {
@@ -224,9 +269,7 @@ impl<'a> Parser<'a> {
             }
         };
 
-        let mut saw_pipe = false;
         while self.at_in_set(PIPE_OPERATOR_TOKENS) {
-            saw_pipe = true;
             let op = if self.at(TokenKind::PipeBoth) {
                 BinaryOp::PipeAll
             } else {
@@ -236,6 +279,10 @@ impl<'a> Parser<'a> {
             self.advance();
             self.skip_newlines()?;
 
+            // `!` only negates a whole pipeline, so it cannot start a pipeline stage.
+            if self.at_bang_word() {
+                return Err(self.error("expected command after |"));
+            }
             if let Some(cmd) = self.parse_command()? {
                 let right = Self::lower_non_sequence_command_to_stmt(cmd);
                 stmt = Self::binary_stmt(stmt, op, operator_span, right);
@@ -244,11 +291,32 @@ impl<'a> Parser<'a> {
             }
         }
 
-        if negated || saw_pipe {
-            stmt.negated = negated;
-            stmt.span = start_span.merge(self.current_span);
+        if negated {
+            stmt.negated = true;
+            stmt.span = start_span.merge(stmt.span);
         }
         Ok(Some(stmt))
+    }
+
+    fn at_bang_word(&self) -> bool {
+        self.at(TokenKind::Word) && self.current_word_str() == Some("!")
+    }
+
+    /// bash lets `!` negate an empty pipeline before a list terminator; zsh before anything but a command.
+    fn bare_bang_ends_pipeline(&self) -> bool {
+        if self.dialect != ShellDialect::Zsh {
+            return matches!(
+                self.current_token_kind,
+                None | Some(TokenKind::Semicolon | TokenKind::Background | TokenKind::Newline)
+            );
+        }
+        !self.current_token_starts_command()
+            && !self.at_in_set(PIPE_OPERATOR_TOKENS)
+            && !self.at_in_set(REDIRECT_TOKENS)
+            && !matches!(
+                self.current_token_kind,
+                Some(TokenKind::Background | TokenKind::BackgroundPipe | TokenKind::BackgroundBang)
+            )
     }
 
     pub(super) fn parse_compound_with_redirects(
@@ -406,124 +474,10 @@ impl<'a> Parser<'a> {
         Command::Simple(command)
     }
 
-    pub(super) fn is_operand_like_double_paren_token(token: &LexedToken<'_>) -> bool {
-        match token.kind {
-            TokenKind::LiteralWord | TokenKind::QuotedWord => true,
-            TokenKind::Word => token.word_string().is_some_and(|text| {
-                !text.chars().all(|ch| ch.is_ascii_punctuation())
-                    && !Self::word_contains_obvious_arithmetic_punctuation(&text)
-            }),
-            _ => false,
-        }
-    }
-
-    pub(super) fn word_contains_obvious_arithmetic_punctuation(text: &str) -> bool {
-        text.chars().any(|ch| {
-            matches!(
-                ch,
-                ',' | '='
-                    | '+'
-                    | '*'
-                    | '/'
-                    | '%'
-                    | '<'
-                    | '>'
-                    | '&'
-                    | '|'
-                    | '^'
-                    | '!'
-                    | '?'
-                    | ':'
-                    | '['
-                    | ']'
-            )
-        })
-    }
-
-    pub(super) fn suspicious_double_paren_is_command_style(
-        &mut self,
-        checkpoint: &ParserCheckpoint<'a>,
-    ) -> bool {
-        self.restore(checkpoint.clone());
-        let parses_as_arithmetic = self.parse_arithmetic_command().is_ok();
-        self.restore(checkpoint.clone());
-        !parses_as_arithmetic
-    }
-
-    pub(super) fn looks_like_command_style_double_paren(&mut self) -> bool {
-        if self.current_token_kind != Some(TokenKind::DoubleLeftParen) {
-            return false;
-        }
-
-        let checkpoint = self.checkpoint();
-        self.advance();
-        let mut paren_depth = 0_i32;
-        let mut previous_top_level_operand = false;
-
-        loop {
-            match self.current_token_kind {
-                Some(TokenKind::DoubleLeftParen) => {
-                    paren_depth += 2;
-                    previous_top_level_operand = false;
-                    self.advance();
-                }
-                Some(TokenKind::LeftParen) => {
-                    paren_depth += 1;
-                    previous_top_level_operand = false;
-                    self.advance();
-                }
-                Some(TokenKind::DoubleRightParen) => {
-                    if paren_depth == 0 {
-                        self.restore(checkpoint);
-                        return false;
-                    }
-                    if paren_depth == 1 {
-                        self.restore(checkpoint);
-                        return false;
-                    }
-                    paren_depth -= 2;
-                    previous_top_level_operand = false;
-                    self.advance();
-                }
-                Some(TokenKind::RightParen) => {
-                    if paren_depth == 0 {
-                        return self.suspicious_double_paren_is_command_style(&checkpoint);
-                    }
-                    paren_depth -= 1;
-                    previous_top_level_operand = false;
-                    self.advance();
-                }
-                Some(TokenKind::Newline) | Some(TokenKind::Semicolon) if paren_depth == 0 => {
-                    previous_top_level_operand = false;
-                    self.advance();
-                }
-                Some(TokenKind::Comment) if self.dialect == ShellDialect::Zsh => {
-                    self.restore(checkpoint);
-                    return false;
-                }
-                Some(_)
-                    if paren_depth == 0
-                        && self
-                            .current_token
-                            .as_ref()
-                            .is_some_and(Self::is_operand_like_double_paren_token) =>
-                {
-                    if previous_top_level_operand {
-                        return self.suspicious_double_paren_is_command_style(&checkpoint);
-                    }
-                    previous_top_level_operand = true;
-                    self.advance();
-                }
-                Some(_) => {
-                    previous_top_level_operand = false;
-                    self.advance();
-                }
-                None => {
-                    self.restore(checkpoint);
-                    return false;
-                }
-            }
-        }
+    /// zsh reads a leading `{` in command position as a brace group even when a word follows.
+    pub(super) fn split_zsh_command_position_left_brace(&mut self) -> bool {
+        self.current_word_opens_zsh_brace_body()
+            && self.split_current_token_head(TokenKind::LeftBrace, "{")
     }
 
     pub(super) fn split_current_double_left_paren(&mut self) {
@@ -559,6 +513,8 @@ impl<'a> Parser<'a> {
         if !self.zsh_short_loops_enabled() && self.looks_like_disabled_foreach_loop()? {
             self.ensure_foreach_loop()?;
         }
+
+        self.split_zsh_command_position_left_brace();
 
         if let Some(command) = self.parse_prefix_redirected_compound_command()? {
             return Ok(Some(command));
@@ -605,12 +561,25 @@ impl<'a> Parser<'a> {
             self.advance();
             let is_right_paren = self.at(TokenKind::RightParen);
             self.restore(checkpoint);
+            // `a[(1+2)*3]=9` stops at `a[` and `func-name=x=1` is an assignment; neither names a function.
+            let is_assignment =
+                Self::is_assignment(&word, self.dialect.features().zsh_parameter_modifiers)
+                    .is_some()
+                    || word
+                        .rfind('[')
+                        .is_some_and(|open| !word[open..].contains(']'));
             if is_right_paren {
-                // Check for POSIX-style function: name() { body }
-                // Exclude obvious assignment-like heads such as `a[(1+2)*3]=9`.
-                if !word.contains('=') && !word.contains('[') {
+                if !is_assignment {
                     return self.parse_function_posix().map(Some);
                 }
+            } else if self.dialect != ShellDialect::Zsh
+                && !is_assignment
+                && self.current_keyword().is_none()
+            {
+                // bash reads a lone command word followed by `(` as a function definition.
+                self.advance();
+                self.advance();
+                return Err(self.error("expected ')' in function definition"));
             } else if word.contains('$') && !word.contains('=') {
                 return Err(self.error("unexpected '(' after command word"));
             }
@@ -623,28 +592,17 @@ impl<'a> Parser<'a> {
 
         // Check for arithmetic command ((expression))
         if self.at(TokenKind::DoubleLeftParen) {
-            if self.looks_like_command_style_double_paren() {
-                self.split_current_double_left_paren();
-                return self.parse_compound_with_redirects(|s| s.parse_subshell());
-            }
-
-            let checkpoint = self.checkpoint();
-            if let Ok(compound) = self.parse_arithmetic_command() {
-                let redirects = self.parse_trailing_redirects();
-                return Ok(Some(Command::Compound(Box::new(compound), redirects)));
-            }
-            self.restore(checkpoint);
-
-            self.split_current_double_left_paren();
-            return self.parse_compound_with_redirects(|s| s.parse_subshell());
+            return self.parse_compound_with_redirects(|s| s.parse_double_paren_command());
         }
 
         if self.dialect == ShellDialect::Zsh && self.at(TokenKind::LeftParen) {
             let checkpoint = self.checkpoint();
+            let left_paren_end = self.current_span.end.offset();
             self.advance();
-            let is_right_paren = self.at(TokenKind::RightParen);
+            let is_attached_right_paren = self.at(TokenKind::RightParen)
+                && self.current_span.start.offset() == left_paren_end;
             self.restore(checkpoint);
-            if is_right_paren {
+            if is_attached_right_paren {
                 return self.parse_anonymous_paren_function().map(Some);
             }
         }

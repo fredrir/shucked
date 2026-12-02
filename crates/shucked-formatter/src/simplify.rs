@@ -1,8 +1,9 @@
 use shucked_ast::{
     BourneParameterExpansion, Command, CompoundCommand, ConditionalBinaryExpr, ConditionalBinaryOp,
     ConditionalExpr, ConditionalUnaryExpr, ConditionalUnaryOp, File, HeredocBody, HeredocBodyPart,
-    ParameterExpansion, ParameterExpansionSyntax, ParameterOp, SourceText, Stmt, StmtSeq, VarRef,
-    Word, WordPart, WordPartNode, ZshExpansionOperation, ZshExpansionTarget,
+    ParameterExpansion, ParameterExpansionSyntax, ParameterOp, SourceText, Stmt, StmtSeq,
+    SubshellCommand, VarRef, Word, WordPart, WordPartNode, ZshExpansionOperation,
+    ZshExpansionTarget,
 };
 
 use crate::command::render_var_ref_to_buf;
@@ -129,7 +130,9 @@ impl AstVisitorMut for SimplifyVisitor<'_, '_> {
             changes += count;
         }
 
-        if let Command::Compound(CompoundCommand::Subshell(commands)) = &mut stmt.command
+        if let Command::Compound(CompoundCommand::Subshell(SubshellCommand {
+            body: commands, ..
+        })) = &mut stmt.command
             && !stmt.negated
             && stmt.redirects.is_empty()
             && stmt.terminator.is_none()
@@ -221,7 +224,9 @@ fn collapse_nested_subshell_sequence(commands: &mut StmtSeq) -> usize {
     {
         let Some(Stmt {
             leading_comments,
-            command: Command::Compound(CompoundCommand::Subshell(inner)),
+            interior_comments,
+            command:
+                Command::Compound(CompoundCommand::Subshell(SubshellCommand { body: inner, .. })),
             negated: false,
             redirects,
             terminator: None,
@@ -231,7 +236,7 @@ fn collapse_nested_subshell_sequence(commands: &mut StmtSeq) -> usize {
         else {
             break;
         };
-        if !leading_comments.is_empty() || !redirects.is_empty() {
+        if !leading_comments.is_empty() || !interior_comments.is_empty() || !redirects.is_empty() {
             break;
         }
         *commands = inner.clone();
@@ -399,7 +404,13 @@ fn render_zsh_parameter_raw_body(
                 if let Some(argument) = &modifier.argument {
                     rendered.push_str(argument.slice(source));
                 }
-                rendered.push(delimiter);
+                rendered.push(match delimiter {
+                    '(' => ')',
+                    '[' => ']',
+                    '{' => '}',
+                    '<' => '>',
+                    other => other,
+                });
             }
             modifier_index += 1;
         }
@@ -637,7 +648,8 @@ fn simplify_conditional_expr(expression: &mut ConditionalExpr, source: &str) -> 
         ConditionalExpr::Word(_)
         | ConditionalExpr::Pattern(_)
         | ConditionalExpr::Regex(_)
-        | ConditionalExpr::VarRef(_) => 0,
+        | ConditionalExpr::VarRef(_)
+        | ConditionalExpr::Module(_) => 0,
     };
 
     loop {

@@ -114,7 +114,8 @@ impl<'a> BodyTopology<'a> {
                 CompoundCommand::Until(command) => bodies.push(&command.body),
                 CompoundCommand::For(command) => bodies.push(&command.body),
                 CompoundCommand::Select(command) => bodies.push(&command.body),
-                CompoundCommand::BraceGroup(body) | CompoundCommand::Subshell(body) => {
+                CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })
+                | CompoundCommand::Subshell(SubshellCommand { body, .. }) => {
                     bodies.push(body);
                 }
                 CompoundCommand::Time(command) => {

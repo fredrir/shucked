@@ -4,26 +4,21 @@ use smallvec::SmallVec;
 impl<'a> Parser<'a> {
     pub(super) fn current_static_heredoc_delimiter(&mut self) -> Option<(Word, String, bool)> {
         let word = self.current_word_ref()?.clone();
-        let raw_text = word.span.slice(self.input);
-        let quoted_parts = word.has_quoted_parts();
-
-        if let Some((text, token_quoted)) = self.current_static_token_text() {
-            let delimiter_text = if raw_text.contains('\\') {
-                unescape_heredoc_delimiter_text(raw_text)
+        let token_is_synthetic = self
+            .current_token
+            .as_ref()
+            .is_some_and(|token| token.flags.is_synthetic());
+        // Alias-expanded tokens carry spans that do not address their own text.
+        let quoted = word.has_quoted_parts()
+            || if token_is_synthetic {
+                self.current_token_has_quoting()
             } else {
-                text
+                heredoc_delimiter_source_is_quoted(word.span.slice(self.input))
             };
-            let quoted = quoted_parts || token_quoted || raw_text != delimiter_text;
-            return Some((word, delimiter_text, quoted));
-        }
-
-        let text = self.literal_word_text(&word)?;
-        let delimiter_text = if raw_text.contains('\\') {
-            unescape_heredoc_delimiter_text(raw_text)
-        } else {
-            text
+        let delimiter_text = match self.current_static_token_text() {
+            Some(text) => text,
+            None => self.literal_word_text(&word)?,
         };
-        let quoted = quoted_parts || raw_text != delimiter_text;
         Some((word, delimiter_text, quoted))
     }
 
@@ -49,7 +44,8 @@ impl<'a> Parser<'a> {
         strict: bool,
         collect_trailing_redirects: bool,
     ) -> Result<bool> {
-        let operator_span = self.current_span;
+        let token_span = self.current_span;
+        let operator_span = self.current_redirect_operator_span();
         self.advance();
         let Some((raw_delimiter, delimiter_text, quoted)) = self.current_static_heredoc_delimiter()
         else {
@@ -71,16 +67,45 @@ impl<'a> Parser<'a> {
             strip_tabs,
         };
 
-        let heredoc = self.lexer.read_heredoc(&delimiter_text, strip_tabs);
+        let alias_heredoc = self
+            .current_token
+            .as_ref()
+            .is_some_and(|token| token.flags.is_synthetic())
+            .then(|| {
+                self.alias_replays
+                    .last_mut()
+                    .and_then(AliasReplay::take_heredoc)
+            })
+            .flatten();
+        let source_backed = alias_heredoc.is_none();
+        let heredoc = match alias_heredoc {
+            Some(AliasHeredoc::Closed(heredoc)) => heredoc,
+            Some(AliasHeredoc::Open {
+                complete_lines,
+                mut last_line,
+            }) => {
+                // zsh puts a space between the alias text and the rest of the line.
+                if self.dialect == ShellDialect::Zsh {
+                    last_line.push(' ');
+                }
+                self.lexer.read_heredoc_after_alias_text(
+                    complete_lines,
+                    last_line,
+                    &delimiter_text,
+                    strip_tabs,
+                )
+            }
+            None => self.lexer.read_heredoc(&delimiter_text, strip_tabs),
+        };
         let content_span = heredoc.content_span;
         let raw_content = heredoc.content;
         let stripped_content = strip_tabs.then(|| Self::strip_heredoc_tabs(raw_content.clone()));
 
         let body = if quoted {
             HeredocBody::literal_with_span(stripped_content.unwrap_or(raw_content), content_span)
-                .with_source_backed(!strip_tabs)
+                .with_source_backed(source_backed && !strip_tabs)
         } else {
-            let mut body = self.decode_heredoc_body_text(&raw_content, content_span, true);
+            let mut body = self.decode_heredoc_body_text(&raw_content, content_span, source_backed);
             if strip_tabs {
                 self.strip_tab_indentation_from_heredoc_body(&mut body);
                 body.source_backed = false;
@@ -97,8 +122,13 @@ impl<'a> Parser<'a> {
             } else {
                 RedirectKind::HereDoc
             },
-            span: operator_span.merge(delimiter.span),
-            target: RedirectTarget::Heredoc(Box::new(Heredoc { delimiter, body })),
+            operator_span,
+            span: token_span.merge(delimiter.span),
+            target: RedirectTarget::Heredoc(Box::new(Heredoc {
+                delimiter,
+                body,
+                terminated: heredoc.terminated,
+            })),
         });
 
         // Advance so re-injected rest-of-line tokens are picked up.
@@ -156,24 +186,16 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn unescape_heredoc_delimiter_text(text: &str) -> String {
-    let mut cooked = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-
+fn heredoc_delimiter_source_is_quoted(raw: &str) -> bool {
+    let mut chars = raw.chars();
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            if let Some(next) = chars.next() {
-                cooked.push(next);
-            } else {
-                cooked.push(ch);
-            }
-            continue;
+        match ch {
+            '\'' | '"' => return true,
+            '\\' if chars.next() != Some('\n') => return true,
+            _ => {}
         }
-
-        cooked.push(ch);
     }
-
-    cooked
+    false
 }
 
 fn strip_heredoc_literal_indentation(text: &str, at_line_start: &mut bool) -> String {

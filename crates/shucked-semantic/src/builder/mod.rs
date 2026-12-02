@@ -4,14 +4,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use shucked_ast::{
     AnonymousFunctionCommand, ArithmeticAssignOp, ArithmeticExpr, ArithmeticExprNode,
     ArithmeticLvalue, ArithmeticUnaryOp, ArrayElem, ArrayExpr, ArrayKind, Assignment,
-    AssignmentValue, BinaryCommand, BinaryOp, BourneParameterExpansion, BuiltinCommand, Command,
-    CompoundCommand, ConditionalBinaryOp, ConditionalExpr, ConditionalUnaryOp, DeclOperand, File,
-    FunctionDef, HeredocBody, HeredocBodyPart, HeredocBodyPartNode, LiteralText, Name,
-    NormalizedCommand, ParameterExpansion, ParameterExpansionSyntax, ParameterOp, Pattern,
-    PatternGroupKind, PatternPart, PatternPartNode, Position, SourceText, Span, Stmt, StmtSeq,
-    Subscript, SubscriptInterpretation, TextRange, TextSize, VarRef, Word, WordPart, WordPartNode,
-    WrapperKind, ZshExpansionOperation, ZshExpansionTarget, ZshGlobSegment, ZshParameterExpansion,
-    normalize_command_words, normalize_command_words_owned, static_word_text,
+    AssignmentValue, BinaryCommand, BinaryOp, BourneParameterExpansion, BraceGroupCommand,
+    BuiltinCommand, Command, CommandDialect, CompoundCommand, ConditionalBinaryOp, ConditionalExpr,
+    ConditionalUnaryOp, DeclOperand, File, FunctionDef, HeredocBody, HeredocBodyPart,
+    HeredocBodyPartNode, LiteralText, Name, NormalizedCommand, ParameterExpansion,
+    ParameterExpansionSyntax, ParameterOp, Pattern, PatternGroupKind, PatternPart, PatternPartNode,
+    Position, SourceText, Span, Stmt, StmtSeq, Subscript, SubscriptInterpretation, SubshellCommand,
+    TextRange, TextSize, VarRef, Word, WordPart, WordPartNode, WrapperKind, ZshExpansionOperation,
+    ZshExpansionTarget, ZshGlobSegment, ZshParameterExpansion, normalize_command_words,
+    normalize_command_words_owned, normalize_command_words_owned_in, static_word_text,
     try_static_word_parts_text,
 };
 use shucked_indexer::{Indexer, LineIndex};
@@ -122,21 +123,6 @@ pub(crate) struct SemanticModelBuilder<'a, 'idx, 'observer> {
     /// Normalized command cached by `visit_simple_command` so the recorded
     /// command info for the same statement does not renormalize it.
     pending_simple_normalized: Option<(Span, NormalizedCommand<'a>)>,
-}
-
-fn semantic_statement_span(stmt: &Stmt) -> Span {
-    let mut end = stmt
-        .terminator_span
-        .filter(|terminator| terminator.end.offset() == stmt.span.end.offset())
-        .map_or(stmt.span.end, |terminator| terminator.start);
-
-    for redirect in stmt.redirects.iter() {
-        if redirect.span.end.offset() > end.offset() {
-            end = redirect.span.end;
-        }
-    }
-
-    Span::from_positions(stmt.span.start, end)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1037,7 +1023,7 @@ fn variable_set_test_operand_name(
         ConditionalExpr::Parenthesized(expression) => {
             variable_set_test_operand_name(&expression.expr, source)
         }
-        ConditionalExpr::Unary(_) | ConditionalExpr::Binary(_) => None,
+        ConditionalExpr::Unary(_) | ConditionalExpr::Binary(_) | ConditionalExpr::Module(_) => None,
     }
 }
 
@@ -1324,7 +1310,8 @@ fn conditional_arithmetic_operand_name(
         ConditionalExpr::VarRef(_)
         | ConditionalExpr::Unary(_)
         | ConditionalExpr::Binary(_)
-        | ConditionalExpr::Parenthesized(_) => None,
+        | ConditionalExpr::Parenthesized(_)
+        | ConditionalExpr::Module(_) => None,
     }
 }
 
@@ -1698,7 +1685,10 @@ fn resolved_command_can_affect_current_shell(command: &NormalizedCommand<'_>) ->
     command.wrappers.iter().all(|wrapper| {
         matches!(
             wrapper,
-            WrapperKind::Command | WrapperKind::Builtin | WrapperKind::Noglob
+            WrapperKind::Command
+                | WrapperKind::Builtin
+                | WrapperKind::Noglob
+                | WrapperKind::Nocorrect
         )
     })
 }
@@ -2543,9 +2533,7 @@ fn function_scope_kind(function: &FunctionDef) -> FunctionScopeKind {
 
 fn body_span(command: &Stmt) -> Span {
     match &command.command {
-        Command::Compound(CompoundCommand::BraceGroup(commands)) if !commands.is_empty() => {
-            commands.span
-        }
+        Command::Compound(CompoundCommand::BraceGroup(group)) => group.span,
         _ => command.span,
     }
 }
@@ -2561,9 +2549,8 @@ fn command_span_from_compound(command: &CompoundCommand) -> Span {
         CompoundCommand::Until(command) => command.span,
         CompoundCommand::Case(command) => command.span,
         CompoundCommand::Select(command) => command.span,
-        CompoundCommand::Subshell(commands) | CompoundCommand::BraceGroup(commands) => {
-            commands.span
-        }
+        CompoundCommand::Subshell(command) => command.span,
+        CompoundCommand::BraceGroup(command) => command.span,
         CompoundCommand::Arithmetic(command) => command.span,
         CompoundCommand::Time(command) => command.span,
         CompoundCommand::Conditional(command) => command.span,

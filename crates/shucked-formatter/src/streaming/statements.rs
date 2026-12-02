@@ -261,10 +261,16 @@ where
             Command::Simple(command) if redirects_formatted_with_command => {
                 self.format_simple_command_with_redirects(command, &stmt.redirects);
             }
-            Command::Compound(CompoundCommand::BraceGroup(commands)) => {
+            Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand {
+                body: commands,
+                ..
+            })) => {
                 self.format_brace_group(commands, Some(stmt_span(stmt).end.offset()))?;
             }
-            Command::Compound(CompoundCommand::Subshell(commands)) => {
+            Command::Compound(CompoundCommand::Subshell(SubshellCommand {
+                body: commands,
+                ..
+            })) => {
                 self.format_subshell(commands, Some(stmt_span(stmt).end.offset()))?;
             }
             _ => self.format_command(&stmt.command)?,
@@ -333,8 +339,12 @@ where
             CompoundCommand::Until(command) => self.format_until(command),
             CompoundCommand::Case(command) => self.format_case(command),
             CompoundCommand::Select(command) => self.format_select(command),
-            CompoundCommand::Subshell(commands) => self.format_subshell(commands, None),
-            CompoundCommand::BraceGroup(commands) => self.format_brace_group(commands, None),
+            CompoundCommand::Subshell(SubshellCommand { body: commands, .. }) => {
+                self.format_subshell(commands, None)
+            }
+            CompoundCommand::BraceGroup(BraceGroupCommand { body: commands, .. }) => {
+                self.format_brace_group(commands, None)
+            }
             CompoundCommand::Arithmetic(command) => self.format_arithmetic(command),
             CompoundCommand::Time(command) => self.format_time(command),
             CompoundCommand::Conditional(command) => self.format_conditional(command),
@@ -440,17 +450,7 @@ where
                 SimpleCommandPart::Assignment(assignment) => self.write_assignment(assignment),
                 SimpleCommandPart::Name => self.write_rendered_name_text(&rendered_name),
                 SimpleCommandPart::Argument(argument) => self.write_word(argument),
-                SimpleCommandPart::Redirect(redirect) => {
-                    if let Some(SimpleCommandPart::Redirect(next)) =
-                        parts.get(part_index + 1).copied()
-                        && append_both_redirect_pair_matches_source(redirect, next, source)
-                    {
-                        self.format_append_both_redirect(redirect);
-                        part_index += 1;
-                    } else {
-                        self.format_redirect(redirect);
-                    }
-                }
+                SimpleCommandPart::Redirect(redirect) => self.format_redirect(redirect),
             }
             previous_part = Some(part);
             previous_end = Some(end_offset);
@@ -738,6 +738,10 @@ where
         let mut active_heredoc: Option<RenderedHeredocTail> = None;
         for (index, line) in layout.lines[body_start..].iter().enumerate() {
             self.newline();
+            if layout.verbatim[body_start + index] {
+                self.write_verbatim(line);
+                continue;
+            }
             if let Some(heredoc) = active_heredoc.as_ref()
                 && !heredoc.strip_tabs
             {
@@ -841,6 +845,7 @@ where
                 if break_here {
                     self.write_space();
                     self.write_text(operator);
+                    self.write_operator_line_comment(operator_span);
                     self.newline();
                     self.emit_pipeline_interstitial_comments(stmt, operator_span);
                     self.with_extra_prefix_indent(
@@ -957,6 +962,7 @@ where
             .list_item_has_explicit_line_break(item.operator_span)
         {
             self.write_text(list_item_separator(item.operator, false));
+            self.write_operator_line_comment(item.operator_span);
             self.newline();
             self.with_indent(|formatter| {
                 let emitted_interstitial_comments = formatter
@@ -980,6 +986,25 @@ where
 
         self.write_text(list_item_separator(item.operator, true));
         format_stmt(self, item.stmt)
+    }
+
+    /// Keeps a comment that follows a line-ending list or pipeline operator on that line.
+    pub(super) fn write_operator_line_comment(&mut self, operator_span: Span) {
+        let operator_end = operator_span.end.offset();
+        let Some((_, line_end)) = self.source_map().line_bounds_for_offset(operator_end) else {
+            return;
+        };
+        if let Some(comment) = self
+            .source_map()
+            .first_source_comment_between(operator_end, line_end)
+            && self
+                .source()
+                .get(operator_end..comment.span().start.offset())
+                .is_some_and(|gap| gap.trim_matches([' ', '\t']).is_empty())
+        {
+            self.write_space();
+            self.write_comment(&comment);
+        }
     }
 
     pub(super) fn emit_command_list_interstitial_comments(
@@ -1088,13 +1113,19 @@ where
     }
 
     pub(super) fn format_inline_case(&mut self, command: &CaseCommand) -> Result<()> {
-        let esac_span =
-            last_shell_keyword_span(self.source(), self.source_map(), command.span, "esac");
+        let esac_span = match command.close {
+            CaseDelimiter::Keyword => {
+                last_shell_keyword_span(self.source(), self.source_map(), command.span, "esac")
+            }
+            CaseDelimiter::Brace => Some(command.esac_span),
+        };
         self.write_text("case ");
         self.write_word(&command.word);
-        self.write_text(" in");
+        self.write_space();
+        self.write_text(super::compounds::case_open_text(command));
         for item in &command.cases {
             self.write_space();
+            self.write_case_pattern_wrapper_if_needed(item);
             for (index, pattern) in item.patterns.iter().enumerate() {
                 if index > 0 {
                     self.write_text(" | ");
@@ -1112,7 +1143,8 @@ where
                 self.write_text(case_terminator(item.terminator));
             }
         }
-        self.write_text(" esac");
+        self.write_space();
+        self.write_text(super::compounds::case_close_text(command));
         self.write_close_suffix_after_span(esac_span);
         Ok(())
     }

@@ -220,7 +220,7 @@ fn test_brace_group_command_can_use_right_brace_as_literal_argument() {
 
     let function = expect_function(&output.file.body[0]);
     let (compound, redirects) = expect_compound(function.body.as_ref());
-    let AstCompoundCommand::BraceGroup(body) = compound else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = compound else {
         panic!("expected brace-group function body");
     };
 
@@ -246,6 +246,16 @@ fn test_parse_coproc_with_non_plain_name_candidate_defaults_to_coproc_name() {
     let simple = expect_simple(command.body.as_ref());
     assert_eq!(simple.name.render_syntax(source), "'roc'");
     assert_eq!(simple.args[0].render(source), "cat");
+}
+
+#[test]
+fn test_word_syntax_keeps_blanks_between_word_parts() {
+    let source = "echo !($a && $b) !(x || ${y})\n";
+    let output = Parser::new(source).parse().unwrap().file;
+
+    let simple = expect_simple(&output.body[0]);
+    assert_eq!(simple.args[0].render_syntax(source), "!($a && $b)");
+    assert_eq!(simple.args[1].render_syntax(source), "!(x || ${y})");
 }
 
 fn arithmetic_arg_slices<'a>(command: &AstSimpleCommand, input: &'a str) -> Vec<(usize, &'a str)> {
@@ -306,4 +316,70 @@ fn test_parse_let_skips_operands_that_are_not_arithmetic() {
         vec![(1, "y=1")]
     );
     assert!(expect_simple(&script.body[1]).arithmetic_args.is_empty());
+}
+
+#[test]
+fn test_braces_glued_to_words_are_word_text_in_bash() {
+    for (input, args) in [
+        ("echo a}\n", vec!["a}"]),
+        ("echo a}b }x }}\n", vec!["a}b", "}x", "}}"]),
+        ("cut -d} -f1\n", vec!["-d}", "-f1"]),
+        ("echo {a,b}} x{ {}\n", vec!["{a,b}}", "x{", "{}"]),
+        ("echo {-s,--long}'[help]'\n", vec!["{-s,--long}'[help]'"]),
+        ("echo }\n", vec!["}"]),
+    ] {
+        let script = Parser::new(input).parse().unwrap().file;
+        let command = expect_simple(&script.body[0]);
+        assert_eq!(
+            command
+                .args
+                .iter()
+                .map(|word| word.span.slice(input))
+                .collect::<Vec<_>>(),
+            args,
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn test_unmatched_left_brace_ends_at_word_boundaries() {
+    for input in [
+        "echo {a; echo b\n",
+        "echo {{a,b}\necho b\n",
+        "echo {a{b,c}\necho b\n",
+    ] {
+        for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+            let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+            assert_eq!(script.body.len(), 2, "{input:?} {dialect:?}");
+            assert_eq!(
+                expect_simple(&script.body[1]).name.render(input),
+                "echo",
+                "{input:?} {dialect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_glued_close_brace_does_not_close_bash_groups() {
+    let input = "f() { echo a}; }\n";
+    let script = Parser::new(input).parse().unwrap().file;
+    let function = expect_function(&script.body[0]);
+    let (compound, _) = expect_compound(function.body.as_ref());
+    let AstCompoundCommand::BraceGroup(body) = compound else {
+        panic!("expected brace-group function body");
+    };
+    assert_eq!(expect_simple(&body.body[0]).args[0].span.slice(input), "a}");
+
+    for input in [
+        "{ echo a}\n",
+        "{ echo hi; }x\n",
+        "{ echo hi; }# note\n",
+        "{ { echo in; }}\n",
+        "{ x=1 }\n",
+        "{ >/dev/null }\n",
+    ] {
+        assert!(Parser::new(input).parse().is_err(), "{input:?}");
+    }
 }

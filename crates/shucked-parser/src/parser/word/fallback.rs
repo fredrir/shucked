@@ -27,25 +27,30 @@ impl<'a> Parser<'a> {
         {
             let raw = span.slice(self.input);
             if raw.contains("\\\"") {
-                return Self::parse_word_fragment_with_limits(
+                return self.keep_fragment_diagnostics(Self::parse_word_fragment_with_limits(
                     self.input,
                     raw,
                     span,
                     reparse_depth,
                     self.fuel,
                     nested_profile.clone(),
-                );
+                ));
             }
         }
 
-        Self::parse_word_fragment_with_limits(
+        self.keep_fragment_diagnostics(Self::parse_word_fragment_with_limits(
             self.input,
             text.slice(self.input),
             text.span(),
             reparse_depth,
             self.fuel,
             nested_profile,
-        )
+        ))
+    }
+
+    fn keep_fragment_diagnostics(&self, (word, diagnostics): (Word, Vec<ParseDiagnostic>)) -> Word {
+        self.deferred_diagnostics.borrow_mut().extend(diagnostics);
+        word
     }
 
     pub(in crate::parser) fn simple_source_text_as_word(&self, text: &SourceText) -> Option<Word> {
@@ -63,9 +68,11 @@ impl<'a> Parser<'a> {
             return Some(word);
         }
 
+        // bash runs `<(...)` and `>(...)` inside parameter operands too.
         if Self::word_text_needs_parse(raw)
             || raw.contains(['\'', '"', '\\'])
             || self.zsh_glob_word_parsing_enabled_at(span.start.offset())
+            || (self.dialect == ShellDialect::Bash && (raw.contains("<(") || raw.contains(">(")))
         {
             return None;
         }

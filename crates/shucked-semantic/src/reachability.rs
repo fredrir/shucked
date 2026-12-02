@@ -474,7 +474,12 @@ impl<'model> SemanticAnalysis<'model> {
 
         if !matches!(self.model.scope_kind(site.scope), ScopeKind::Function(_)) {
             return blocks_have_path(window.first_blocks, &site_blocks, reachability)
-                && blocks_have_path(&site_blocks, window.second_blocks, reachability);
+                && blocks_or_region_owners_have_path(
+                    window.cfg,
+                    site_blocks,
+                    window.second_blocks,
+                    reachability,
+                );
         }
 
         if !self.nested_call_site_is_viable(site.scope, &site_blocks, window, reachability) {
@@ -1648,6 +1653,43 @@ fn blocks_have_path(
             .copied()
             .any(|end| reachability.reaches(start, end))
     })
+}
+
+// Nested regions such as subshell bodies do not flow back out, so continue from the owning command.
+fn blocks_or_region_owners_have_path(
+    cfg: &ControlFlowGraph,
+    mut starts: Vec<BlockId>,
+    ends: &[BlockId],
+    reachability: &mut ReachabilityCache<'_>,
+) -> bool {
+    let mut seen = FxHashSet::default();
+    while !starts.is_empty() {
+        if blocks_have_path(&starts, ends, reachability) {
+            return true;
+        }
+        let mut owners = Vec::new();
+        let mut stack = starts;
+        while let Some(block) = stack.pop() {
+            if !seen.insert(block) {
+                continue;
+            }
+            for &predecessor in cfg.predecessors(block) {
+                let enters_region = cfg
+                    .successors(predecessor)
+                    .iter()
+                    .any(|&(successor, edge)| {
+                        successor == block && matches!(edge, EdgeKind::NestedRegion)
+                    });
+                if enters_region {
+                    owners.push(predecessor);
+                } else {
+                    stack.push(predecessor);
+                }
+            }
+        }
+        starts = owners;
+    }
+    false
 }
 
 fn all_paths_reach_any_block_or_terminate(

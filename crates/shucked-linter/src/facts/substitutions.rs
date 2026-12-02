@@ -731,10 +731,11 @@ pub(crate) fn classify_redirect_facts(redirects: &[RedirectFact<'_>]) -> Redirec
                 has_stdout_redirect |= fd == 1;
                 fds.insert(fd, sink);
             }
-            RedirectKind::OutputBoth => {
+            RedirectKind::OutputBoth | RedirectKind::AppendBoth => {
                 let sink = redirect_file_sink(redirect);
-                has_stdout_redirect = true;
-                fds.insert(1, sink);
+                let fd = redirect.redirect().fd.unwrap_or(1);
+                has_stdout_redirect |= fd == 1;
+                fds.insert(fd, sink);
                 fds.insert(2, sink);
             }
             RedirectKind::DupOutput => {
@@ -799,8 +800,9 @@ pub(crate) fn redirect_affects_stdout(redirect: &RedirectFact<'_>) -> bool {
         RedirectKind::Output
         | RedirectKind::Clobber
         | RedirectKind::Append
-        | RedirectKind::DupOutput => redirect.redirect().fd.unwrap_or(1) == 1,
-        RedirectKind::OutputBoth => true,
+        | RedirectKind::DupOutput
+        | RedirectKind::OutputBoth
+        | RedirectKind::AppendBoth => redirect.redirect().fd.unwrap_or(1) == 1,
         RedirectKind::Input
         | RedirectKind::ReadWrite
         | RedirectKind::HereDoc
@@ -846,6 +848,7 @@ pub(crate) fn redirect_matches_substitution_warning(
         | RedirectKind::HereDocStrip
         | RedirectKind::HereString
         | RedirectKind::OutputBoth
+        | RedirectKind::AppendBoth
         | RedirectKind::DupInput => false,
     }
 }
@@ -1244,8 +1247,8 @@ pub(crate) fn substitution_body_terminal_command_fact<'facts, 'a>(
                 }
                 BinaryOp::And | BinaryOp::Or => return None,
             },
-            Command::Compound(CompoundCommand::Subshell(body))
-            | Command::Compound(CompoundCommand::BraceGroup(body)) => {
+            Command::Compound(CompoundCommand::Subshell(SubshellCommand { body, .. }))
+            | Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })) => {
                 let [inner] = body.stmts.as_slice() else {
                     return None;
                 };
@@ -1883,6 +1886,11 @@ pub(crate) fn visit_conditional_words_for_substitutions<'a>(
         ConditionalExpr::Pattern(pattern) => visit_pattern_for_substitutions(pattern, visitor),
         ConditionalExpr::VarRef(reference) => {
             visit_var_ref_subscript_words_with_source(reference, source, visitor);
+        }
+        ConditionalExpr::Module(expr) => {
+            for operand in &expr.operands {
+                visitor(operand);
+            }
         }
     }
 }

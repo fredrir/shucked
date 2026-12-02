@@ -3,13 +3,15 @@ use std::mem;
 
 use shucked_ast::{
     AlwaysCommand, AnonymousFunctionCommand, ArithmeticCommand, ArithmeticForCommand, ArrayElem,
-    Assignment, AssignmentValue, BinaryCommand, BinaryOp, BuiltinCommand, CaseCommand, CaseItem,
-    Command, CompoundCommand, ConditionalBinaryExpr, ConditionalBinaryOp, ConditionalCommand,
-    ConditionalExpr, ConditionalParenExpr, ConditionalUnaryExpr, ConditionalUnaryOp, CoprocCommand,
-    DeclClause, DeclOperand, File, ForCommand, ForSyntax, ForeachCommand, ForeachSyntax,
-    FunctionDef, HeredocBody, HeredocBodyPart, IfCommand, IfSyntax, Pattern, PatternPart, Redirect,
-    RedirectKind, RepeatCommand, SelectCommand, SimpleCommand, Span, Stmt, StmtSeq, StmtTerminator,
-    TimeCommand, UntilCommand, VarRef, WhileCommand, Word, WordPart,
+    Assignment, AssignmentValue, BinaryCommand, BinaryOp, BraceGroupCommand, BuiltinCommand,
+    CaseCommand, CaseDelimiter, CaseItem, Command, CompoundCommand, ConditionalBinaryExpr,
+    ConditionalBinaryOp, ConditionalCommand, ConditionalExpr, ConditionalModuleExpr,
+    ConditionalModuleForm, ConditionalParenExpr, ConditionalUnaryExpr, ConditionalUnaryOp,
+    CoprocCommand, DeclClause, DeclOperand, File, ForCommand, ForSyntax, ForeachCommand,
+    ForeachSyntax, FunctionDef, HeredocBody, HeredocBodyPart, IfCommand, IfSyntax, Pattern,
+    PatternPart, Redirect, RedirectKind, RepeatCommand, SelectCommand, SimpleCommand, Span, Stmt,
+    StmtSeq, StmtTerminator, SubshellCommand, TimeCommand, UntilCommand, VarRef, WhileCommand,
+    Word, WordPart,
 };
 
 mod branches;
@@ -32,8 +34,8 @@ use crate::command::{
     multiline_compound_assignment_layout, multiline_compound_assignment_lines,
     render_assignment_head_to_buf, render_assignment_to_buf, render_background_operator,
     render_subscript_to_buf, render_var_ref_to_buf, simple_command_uses_synthetic_words,
-    slice_span, stmt_format_span, stmt_span, stmt_start_after_operator,
-    stmt_verbatim_span_with_source_map, trim_unescaped_trailing_whitespace,
+    slice_span, stmt_span, stmt_start_after_operator, stmt_verbatim_span_with_source_map,
+    trim_unescaped_trailing_whitespace,
 };
 use crate::comments::{BranchPrefixComment, SourceComment, SourceMap};
 use crate::context::RenderContext;
@@ -45,7 +47,8 @@ use crate::raw_syntax::{
     line_without_continuation_backslash, normalize_rendered_heredoc_start_spacing,
     redirect_operator_end, rendered_heredoc_tail_start,
     rendered_line_ends_with_structural_pipe_continuation,
-    rendered_line_opens_command_substitution_pipeline, rendered_shell_text_has_heredoc_tail,
+    rendered_line_opens_command_substitution_pipeline, rendered_lines_starting_inside_quotes,
+    rendered_shell_text_has_heredoc_tail,
 };
 use crate::render_plan::{
     CaseCloseLayout, CaseLayoutPlan, CaseLayoutStyle, CompoundBodyLayout, CompoundBodyPlan,
@@ -68,7 +71,6 @@ use crate::render_plan::{
 };
 use crate::source::SourceView;
 use crate::word::{
-    normalize_raw_empty_parameter_replacement_delimiters,
     normalize_raw_unquoted_word_continuations, render_arithmetic_expr_to_buf,
     render_escaped_multiline_word_syntax_to_buf, render_heredoc_body_to_buf,
     render_pattern_syntax_to_buf, render_word_syntax_to_buf,
@@ -85,8 +87,8 @@ use gaps::{
     stmt_semicolon_terminator_starts_on_continuation_line, trim_trailing_gap_before_offset,
 };
 use redirects::{
-    append_both_redirect_pair_matches_source, redirect_is_attached_process_substitution,
-    redirect_list_needs_leading_space, redirect_list_starts_on_continuation_line,
+    redirect_is_attached_process_substitution, redirect_list_needs_leading_space,
+    redirect_list_starts_on_continuation_line,
 };
 use substitutions::{
     assignment_source_has_command_substitution, conditional_binary_has_explicit_rhs_break,

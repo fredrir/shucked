@@ -72,7 +72,7 @@ fn c_style_for_fix(
         .filter(|condition| !condition.is_empty())
         .unwrap_or("1");
     let step = command.step_span.map(|span| span.slice(source).trim());
-    let body = command.body.span.slice(source).trim_end();
+    let body = arithmetic_for_body_span(command).slice(source);
     if body.is_empty() {
         return None;
     }
@@ -99,6 +99,17 @@ fn c_style_for_fix(
         replacement,
         replacement_span,
     )))
+}
+
+// The `for ((...)) { ...; }` form stores its body as a single brace group.
+fn arithmetic_for_body_span(command: &shucked_ast::ArithmeticForCommand) -> Span {
+    if let [stmt] = command.body.as_slice()
+        && command.done_span.is_none()
+        && let Command::Compound(CompoundCommand::BraceGroup(group)) = &stmt.command
+    {
+        return group.body.span;
+    }
+    command.body.span
 }
 
 fn push_indented_body(replacement: &mut String, body: &str, child_indent: &str) {
@@ -226,7 +237,7 @@ done
         assert_eq!(result.fixes_applied, 1);
         assert_eq!(
             result.fixed_source,
-            "#!/bin/sh\nif ready; then : \"$((i = 0))\"\nwhile [ \"$((i < 1))\" -ne 0 ]; do\n  echo \"$i\";\n  : \"$((i = i + 1))\"\ndone; fi\n"
+            "#!/bin/sh\nif ready; then : \"$((i = 0))\"\nwhile [ \"$((i < 1))\" -ne 0 ]; do\n  echo \"$i\"\n  : \"$((i = i + 1))\"\ndone; fi\n"
         );
         assert!(result.fixed_diagnostics.is_empty());
     }

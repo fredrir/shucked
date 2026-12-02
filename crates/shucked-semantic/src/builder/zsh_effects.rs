@@ -36,7 +36,15 @@ pub(super) fn recorded_command_zsh_effects(
     let is_effect_head = static_word_text(&simple.name, source).is_some_and(|name| {
         matches!(
             name.as_ref(),
-            "emulate" | "setopt" | "unsetopt" | "set" | "command" | "builtin" | "noglob" | "exec"
+            "emulate"
+                | "setopt"
+                | "unsetopt"
+                | "set"
+                | "command"
+                | "builtin"
+                | "noglob"
+                | "nocorrect"
+                | "exec"
         )
     });
     if !is_effect_head {
@@ -174,8 +182,15 @@ pub(super) fn recorded_simple_command_info_with(
     info
 }
 
+fn wrappers_only_change_word_expansion(wrappers: &[WrapperKind]) -> bool {
+    !wrappers.is_empty()
+        && wrappers
+            .iter()
+            .all(|wrapper| matches!(wrapper, WrapperKind::Noglob | WrapperKind::Nocorrect))
+}
+
 fn recorded_static_callee<'a>(normalized: &'a NormalizedCommand<'a>) -> Option<&'a str> {
-    if normalized.wrappers == [WrapperKind::Noglob] {
+    if wrappers_only_change_word_expansion(&normalized.wrappers) {
         return normalized.effective_name.as_deref();
     }
     normalized.literal_name.as_deref()
@@ -186,7 +201,7 @@ fn recorded_static_args(
     normalized: &NormalizedCommand<'_>,
     source: &str,
 ) -> Box<[Option<compact_str::CompactString>]> {
-    if normalized.wrappers == [WrapperKind::Noglob] {
+    if wrappers_only_change_word_expansion(&normalized.wrappers) {
         return normalized
             .body_args()
             .iter()
@@ -233,7 +248,15 @@ fn normalized_zsh_effect_command<'a>(
     let head = effect_head_text?;
     if !matches!(
         head.as_ref(),
-        "emulate" | "setopt" | "unsetopt" | "set" | "command" | "builtin" | "noglob" | "exec"
+        "emulate"
+            | "setopt"
+            | "unsetopt"
+            | "set"
+            | "command"
+            | "builtin"
+            | "noglob"
+            | "nocorrect"
+            | "exec"
     ) {
         return None;
     }
@@ -246,7 +269,11 @@ fn normalized_command_can_have_zsh_effects(command: &NormalizedCommand<'_>) -> b
     command.wrappers.iter().all(|wrapper| {
         matches!(
             wrapper,
-            WrapperKind::Command | WrapperKind::Builtin | WrapperKind::Noglob | WrapperKind::Exec
+            WrapperKind::Command
+                | WrapperKind::Builtin
+                | WrapperKind::Noglob
+                | WrapperKind::Nocorrect
+                | WrapperKind::Exec
         )
     })
 }

@@ -56,7 +56,11 @@ fn non_shell_syntax_spans(
         return None;
     }
 
-    Some((simple.name.span, command.stmt().span))
+    let stmt = command.stmt();
+    let fix_span = stmt
+        .terminator_span
+        .map_or(stmt.span, |terminator| stmt.span.merge(terminator));
+    Some((simple.name.span, fix_span))
 }
 
 fn looks_like_c_declaration_keyword(text: &str) -> bool {

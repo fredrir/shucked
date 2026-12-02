@@ -341,11 +341,12 @@ impl<'a> GraphBuilder<'a> {
             RecordedCommandKind::Case { arms } => self.build_case(command_id, *arms, loops),
             RecordedCommandKind::BraceGroup { body } => {
                 let sequence = self.build_sequence(*body, loops);
+                let is_empty = sequence.entry.is_none();
                 self.wrap_sequence_with_command_header(
                     command_id,
                     sequence,
                     loops,
-                    force_command_header,
+                    force_command_header || is_empty,
                 )
             }
             RecordedCommandKind::Always { body, always_body } => {
@@ -398,7 +399,10 @@ impl<'a> GraphBuilder<'a> {
         let body_end = self.blocks.len();
         let always_sequence = self.build_sequence(always_body, loops);
 
-        if let Some(always_entry) = always_sequence.entry {
+        let body_is_empty = body_sequence.entry.is_none();
+        if let Some(always_entry) = always_sequence.entry
+            && !body_is_empty
+        {
             if body_sequence.exits.is_empty() {
                 let terminal_blocks = self.terminal_leaf_blocks(body_start, body_end);
                 for block in terminal_blocks {
@@ -411,17 +415,21 @@ impl<'a> GraphBuilder<'a> {
             }
         }
 
-        let exits = if body_sequence.exits.is_empty() {
+        let body_terminates = body_sequence.exits.is_empty() && !body_is_empty;
+        let terminal_cause = if body_terminates {
+            body_sequence.terminal_cause
+        } else {
+            always_sequence.terminal_cause
+        };
+        let exits = if body_terminates {
             SmallVec::new()
+        } else if always_sequence.entry.is_none() {
+            body_sequence.exits
         } else {
             always_sequence.exits
         };
         let terminal_cause = if exits.is_empty() {
-            if body_sequence.exits.is_empty() {
-                body_sequence.terminal_cause
-            } else {
-                always_sequence.terminal_cause
-            }
+            terminal_cause
         } else {
             None
         };
@@ -434,7 +442,7 @@ impl<'a> GraphBuilder<'a> {
                 terminal_cause,
             },
             loops,
-            force_command_header,
+            force_command_header || entry.is_none(),
         )
     }
 

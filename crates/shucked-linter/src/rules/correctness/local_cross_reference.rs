@@ -132,12 +132,12 @@ fn split_declaration_fix<'a>(source: &str, fact: crate::CommandFactRef<'_, 'a>) 
     let mut replacement = String::new();
     for assignment in &declaration.assignment_operands {
         if !replacement.is_empty() {
+            replacement.push('\n');
             replacement.push_str(indent);
         }
         replacement.push_str(head);
         replacement.push(' ');
         replacement.push_str(assignment.span.slice(source));
-        replacement.push('\n');
     }
 
     Some(Fix::unsafe_edit(Edit::replacement(

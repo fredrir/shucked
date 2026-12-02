@@ -85,7 +85,6 @@ pub(super) enum WordRenderDecision<'source> {
     PreserveSingleLineEscapedQuoteCommandSubstitution { raw: &'source str },
     NormalizedCompoundAssignmentContinuations { normalized: String },
     NormalizedUnquotedContinuations { normalized: String },
-    NormalizedEmptyParameterReplacementDelimiters { normalized: String },
     PreserveMultilineDoubleQuotedRaw { raw: &'source str },
     RenderParts { raw_fallback: Option<&'source str> },
     RenderSyntaxWithRawFallback { raw: &'source str },
@@ -149,18 +148,12 @@ impl<'source> WordRenderDecision<'source> {
 
         if preserve_raw
             && let Some(raw) = raw
-            && let Some(normalized) = normalize_raw_empty_parameter_replacement_delimiters(raw)
-        {
-            return Self::NormalizedEmptyParameterReplacementDelimiters { normalized };
-        }
-
-        if preserve_raw
-            && let Some(raw) = raw
             && (word_has_multiline_double_quoted_source(word, source)
                 || (raw.starts_with('"') && raw.contains("\\\n")))
             && !word_is_quoted_formattable_command_substitution_only_with_facts(word, context.facts)
             && (preserve_escaped_multiline_words || !raw_escaped_multiline_double_quoted_word(raw))
             && could_need_preserve_raw_syntax(raw)
+            && raw_preservation_survives_its_own_output(word, raw, source, options)
         {
             return Self::PreserveMultilineDoubleQuotedRaw { raw };
         }
@@ -200,8 +193,7 @@ impl<'source> WordRenderDecision<'source> {
                 rendered.push_str(raw);
             }
             Self::NormalizedCompoundAssignmentContinuations { normalized }
-            | Self::NormalizedUnquotedContinuations { normalized }
-            | Self::NormalizedEmptyParameterReplacementDelimiters { normalized } => {
+            | Self::NormalizedUnquotedContinuations { normalized } => {
                 rendered.push_str(&normalized);
             }
             Self::PreserveMultilineDoubleQuotedRaw { raw } => {
@@ -241,6 +233,24 @@ impl<'source> WordRenderDecision<'source> {
             }
         }
     }
+}
+
+// Kept raw only for continuations its own rendering removes, a word would be rendered structurally on the next pass.
+pub(crate) fn raw_preservation_survives_its_own_output(
+    word: &Word,
+    raw: &str,
+    source: &str,
+    options: &ResolvedShellFormatOptions,
+) -> bool {
+    let mut preserved = String::with_capacity(raw.len());
+    push_raw_word_with_normalized_command_redirect_spacing(
+        &mut preserved,
+        word,
+        raw,
+        source,
+        options,
+    );
+    could_need_preserve_raw_syntax(&preserved)
 }
 
 pub(super) fn render_word_syntax_internal(
@@ -332,25 +342,12 @@ pub(super) fn word_part_needs_formatter_rendering(
     context: RenderContext<'_, '_>,
 ) -> bool {
     part_needs_special_rendering(&part.kind)
-        || word_part_has_parameter_raw_subscript_needs_compaction(&part.kind, context)
         || word_part_has_parameter_command_redirect_spacing_needs_normalization(
             &part.kind,
             part.span,
             context.source,
         )
         || word_part_has_arithmetic_expansion_source_needs_trim(&part.kind, context.source)
-}
-
-pub(super) fn word_part_has_parameter_raw_subscript_needs_compaction(
-    part: &WordPart,
-    context: RenderContext<'_, '_>,
-) -> bool {
-    match part {
-        WordPart::Parameter(parameter) => {
-            parameter_raw_subscript_needs_compaction(parameter, context)
-        }
-        _ => false,
-    }
 }
 
 pub(super) fn word_part_has_parameter_command_redirect_spacing_needs_normalization(
@@ -814,7 +811,6 @@ pub(super) fn preferred_raw_word_part_source<'a>(
         WordPart::Parameter(parameter) => {
             let raw = raw_source_slice(span, source)?;
             (parameter_prefers_raw_source(parameter, span, source)
-                && !parameter_raw_subscript_needs_compaction(parameter, context)
                 && !raw_parameter_command_spacing_would_change(raw))
             .then_some(raw)
         }
@@ -836,48 +832,6 @@ pub(super) fn preferred_raw_word_part_source<'a>(
             .flatten(),
         _ => None,
     }
-}
-
-pub(super) fn parameter_raw_subscript_needs_compaction(
-    parameter: &shucked_ast::ParameterExpansion,
-    context: RenderContext<'_, '_>,
-) -> bool {
-    let source = context.source;
-    if parameter_bourne_operand_needs_subscript_compaction(parameter, source) {
-        return true;
-    }
-    if let Some(subscript) = parameter_bourne_subscript(parameter) {
-        let syntax = subscript.syntax_text(source);
-        if let Some(ast) = subscript.arithmetic_ast.as_ref()
-            && arithmetic_subscript_prefers_spaced_expression(syntax)
-        {
-            let mut rendered = String::new();
-            render_arithmetic_subscript_expr_to_buf(&mut rendered, ast, context, false);
-            return rendered != syntax;
-        }
-        return compact_dynamic_arithmetic_subscript(syntax) != syntax;
-    }
-    if parameter.bourne().is_some() {
-        return false;
-    }
-    let raw = parameter.raw_body.slice(source);
-    compact_raw_parameter_subscript(raw) != raw
-}
-
-pub(super) fn parameter_bourne_subscript(
-    parameter: &shucked_ast::ParameterExpansion,
-) -> Option<&shucked_ast::Subscript> {
-    let reference = match parameter.bourne()? {
-        BourneParameterExpansion::Access { reference }
-        | BourneParameterExpansion::Length { reference }
-        | BourneParameterExpansion::Indices { reference }
-        | BourneParameterExpansion::Indirect { reference, .. }
-        | BourneParameterExpansion::Slice { reference, .. }
-        | BourneParameterExpansion::Operation { reference, .. }
-        | BourneParameterExpansion::Transformation { reference, .. } => reference,
-        BourneParameterExpansion::PrefixMatch { .. } => return None,
-    };
-    reference.subscript.as_deref()
 }
 
 pub(super) fn push_unquoted_literal(rendered: &mut String, literal: &str) {

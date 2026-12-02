@@ -187,6 +187,31 @@ fn test_zsh_case_accepts_numeric_range_pattern() {
 }
 
 #[test]
+fn test_zsh_case_numeric_range_repetition_pattern_is_not_a_comment() {
+    let input = "case $v in <->#|x<1-9>##) print num ;; (<->#) print paren ;; esac\n";
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::Case(command) = compound else {
+        panic!("expected case command");
+    };
+
+    assert_eq!(command.cases.len(), 2);
+    assert_eq!(
+        command.cases[0]
+            .patterns
+            .iter()
+            .map(|pattern| pattern.render_syntax(input))
+            .collect::<Vec<_>>(),
+        ["<->#", "x<1-9>##"]
+    );
+    assert_eq!(command.cases[1].patterns[0].render_syntax(input), "<->#");
+}
+
+#[test]
 fn test_zsh_case_accepts_wrapper_alternatives_with_whitespace() {
     let input = concat!(
         "case $line in\n",
@@ -676,12 +701,86 @@ fn test_parse_zsh_case_arm_with_multiline_or_brace_fallback_group() {
     let fallback = expect_binary(&command.cases[2].body[0]);
     assert_eq!(fallback.op, BinaryOp::Or);
     let (group, group_redirects) = expect_compound(&fallback.right);
-    let AstCompoundCommand::BraceGroup(body) = group else {
+    let AstCompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) = group else {
         panic!("expected multiline fallback brace group");
     };
     assert!(group_redirects.is_empty());
     assert_eq!(body.len(), 1);
     assert_eq!(expect_binary(&body[0]).op, BinaryOp::Or);
+}
+
+#[test]
+fn test_zsh_case_patterns_treat_lone_braces_and_brackets_as_literals() {
+    let input = concat!(
+        "case $x in\n",
+        "  ((#i)foo*) a;;\n",
+        "  ({) b;;\n",
+        "  (}) c;;\n",
+        "  ({|}) d;;\n",
+        "  ({a) e;;\n",
+        "  ([) f;;\n",
+        "  a{) g;;\n",
+        "  ([[*?[:alnum:]$][^$TAB:=%]#:[^=]*) h;;\n",
+        "  (${x//\\)/}|[^)]) i;;\n",
+        "esac\n",
+    );
+    let script = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+
+    let (compound, _) = expect_compound(&script.body[0]);
+    let AstCompoundCommand::Case(command) = compound else {
+        panic!("expected case command");
+    };
+    assert_eq!(
+        command
+            .cases
+            .iter()
+            .map(|case| case
+                .patterns
+                .iter()
+                .map(|pattern| pattern.render_syntax(input))
+                .collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        vec![
+            vec!["(#i)foo*"],
+            vec!["{"],
+            vec!["}"],
+            vec!["{", "}"],
+            vec!["{a"],
+            vec!["["],
+            vec!["a{"],
+            vec!["[[*?[:alnum:]$][^$TAB:=%]#:[^=]*"],
+            vec!["${x//\\)/}", "[^)]"],
+        ]
+    );
+}
+
+#[test]
+fn test_zsh_case_word_with_subscript_flags_or_leading_group() {
+    for (input, expected_word) in [
+        (
+            "case $k[(i)x][(r)y] in\n  a) b ;;\nesac\n",
+            "$k[(i)x][(r)y]",
+        ),
+        (
+            "case ($words[CURRENT]) in\n  a) b ;;\nesac\n",
+            "($words[CURRENT])",
+        ),
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+
+        let (compound, _) = expect_compound(&script.body[0]);
+        let AstCompoundCommand::Case(command) = compound else {
+            panic!("expected case command");
+        };
+        assert_eq!(command.word.span.slice(input), expected_word);
+        assert_eq!(command.cases.len(), 1);
+    }
 }
 
 #[test]
@@ -714,6 +813,38 @@ fn test_parse_zsh_for_loop_case_arm_with_dynamic_function_definition() {
     Parser::with_dialect(input, ShellDialect::Zsh)
         .parse()
         .unwrap();
+}
+
+#[test]
+fn test_parse_zsh_case_allows_separators_before_in() {
+    for input in [
+        "case $x; in a) echo A;; esac\n",
+        "case $x; ; in a) echo A;; esac\n",
+        "case $x;\nin a) echo A;; esac\n",
+        "case $x\n\nin a) echo A;; esac\n",
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        let (compound, _) = expect_compound(&script.body[0]);
+        let AstCompoundCommand::Case(command) = compound else {
+            panic!("expected case command for {input:?}");
+        };
+        assert_eq!(command.word.render(input), "$x");
+        assert_eq!(command.cases.len(), 1);
+    }
+
+    assert!(
+        Parser::with_dialect("case $x ;; in a) echo A;; esac\n", ShellDialect::Zsh)
+            .parse()
+            .is_err()
+    );
+    assert!(
+        Parser::with_dialect("case $x; in a) echo A;; esac\n", ShellDialect::Bash)
+            .parse()
+            .is_err()
+    );
 }
 
 #[test]

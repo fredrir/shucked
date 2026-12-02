@@ -684,6 +684,8 @@ fn command_forces_builtin_resolution(
         match wrapper {
             WrapperKind::Command | WrapperKind::Builtin => saw_forcing_wrapper = true,
             WrapperKind::Noglob
+            | WrapperKind::Nocorrect
+            | WrapperKind::Dash
             | WrapperKind::Exec
             | WrapperKind::Busybox
             | WrapperKind::FindExec
@@ -707,6 +709,8 @@ fn command_wrapper_is_shadowed_function(
             WrapperKind::Command => "command",
             WrapperKind::Builtin => "builtin",
             WrapperKind::Noglob
+            | WrapperKind::Nocorrect
+            | WrapperKind::Dash
             | WrapperKind::Exec
             | WrapperKind::Busybox
             | WrapperKind::FindExec

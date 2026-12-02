@@ -1,6 +1,8 @@
 use anyhow::Error;
 use lsp_types as types;
-use shucked_ast::{Command, CompoundCommand, Span, Stmt, StmtSeq, TextRange};
+use shucked_ast::{
+    BraceGroupCommand, Command, CompoundCommand, Span, Stmt, StmtSeq, SubshellCommand, TextRange,
+};
 use shucked_formatter::FormattedSource;
 
 use crate::edit::RangeExt;
@@ -78,12 +80,15 @@ pub(crate) fn format_range(
     let statement_range = statement_span.to_range();
     let statement_source =
         &source[usize::from(statement_range.start())..usize::from(statement_range.end())];
-    let formatted = shucked_formatter::format_source(
+    let formatted = statement_without_final_line_break(
         statement_source,
-        file_path.as_deref(),
-        snapshot.shuck_settings().formatter(),
-    )
-    .map_err(Error::new)?;
+        shucked_formatter::format_source(
+            statement_source,
+            file_path.as_deref(),
+            snapshot.shuck_settings().formatter(),
+        )
+        .map_err(Error::new)?,
+    );
 
     Ok(Some(format_response_for_range(
         source,
@@ -108,6 +113,25 @@ fn format_response_for_range(
         )
         .into_iter()
         .collect(),
+    }
+}
+
+// Statement spans end at their last token, but formatted files end with a line break.
+fn statement_without_final_line_break(
+    statement_source: &str,
+    formatted: FormattedSource,
+) -> FormattedSource {
+    let FormattedSource::Formatted(code) = formatted else {
+        return formatted;
+    };
+    let trimmed = code
+        .strip_suffix("\r\n")
+        .or_else(|| code.strip_suffix('\n'))
+        .unwrap_or(&code);
+    if trimmed == statement_source {
+        FormattedSource::Unchanged
+    } else {
+        FormattedSource::Formatted(trimmed.to_owned())
     }
 }
 
@@ -179,7 +203,8 @@ fn collect_compound_statement_spans(
             }
         }
         CompoundCommand::Select(command) => collect_statement_span(&command.body, range, best),
-        CompoundCommand::Subshell(body) | CompoundCommand::BraceGroup(body) => {
+        CompoundCommand::Subshell(SubshellCommand { body, .. })
+        | CompoundCommand::BraceGroup(BraceGroupCommand { body, .. }) => {
             collect_statement_span(body, range, best);
         }
         CompoundCommand::Time(command) => {

@@ -52,10 +52,16 @@ pub(super) fn push_arithmetic_expr(
         ArithmeticExpr::Number(number) => rendered.push_str(number.slice(env.source)),
         ArithmeticExpr::Variable(name) => rendered.push_str(name),
         ArithmeticExpr::Indexed { name, index } => {
-            rendered.push_str(name);
-            rendered.push('[');
-            push_arithmetic_expr(rendered, index, ArithmeticContext::Subscript, true, env);
-            rendered.push(']');
+            if let Some(text) = source_subscript_text(expr.span, env.source)
+                .filter(|text| text.starts_with(name.as_str()) && text.ends_with(']'))
+            {
+                rendered.push_str(text);
+            } else {
+                rendered.push_str(name);
+                rendered.push('[');
+                push_arithmetic_expr(rendered, index, ArithmeticContext::Subscript, true, env);
+                rendered.push(']');
+            }
         }
         ArithmeticExpr::ShellWord(word) => {
             let word = render_arithmetic_shell_word(word, env);
@@ -614,6 +620,13 @@ pub(super) fn push_var_ref(
                 SubscriptSelector::At => '@',
                 SubscriptSelector::Star => '*',
             });
+        } else if subscript_starts_with_zsh_flags(subscript, context) {
+            rendered.push_str(subscript.syntax_text(context.source));
+        } else if subscript.is_source_backed()
+            && let Some(text) =
+                source_subscript_text(subscript.syntax_source_text().span(), context.source)
+        {
+            rendered.push_str(text);
         } else if let Some(ast) = subscript.arithmetic_ast.as_ref() {
             let compact = !arithmetic_subscript_prefers_spaced_expression(
                 subscript.syntax_text(context.source),
@@ -626,6 +639,25 @@ pub(super) fn push_var_ref(
         }
         rendered.push(']');
     }
+}
+
+// Subscript spacing can be part of an associative key, so the source text is kept.
+fn source_subscript_text(span: shucked_ast::Span, source: &str) -> Option<&str> {
+    source
+        .get(span.start.offset()..span.end.offset())
+        .filter(|text| !text.is_empty())
+}
+
+/// A zsh subscript opening with `(` is a flag list followed by a pattern, not arithmetic.
+pub(super) fn subscript_starts_with_zsh_flags(
+    subscript: &shucked_ast::Subscript,
+    context: RenderContext<'_, '_>,
+) -> bool {
+    context.options.dialect() == shucked_parser::ShellDialect::Zsh
+        && subscript
+            .syntax_text(context.source)
+            .trim_start_matches([' ', '\t'])
+            .starts_with('(')
 }
 
 pub(super) fn arithmetic_subscript_prefers_spaced_expression(text: &str) -> bool {

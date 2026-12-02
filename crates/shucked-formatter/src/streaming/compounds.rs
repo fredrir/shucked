@@ -34,19 +34,6 @@ fn loop_condition_has_multiple_commands(condition: &StmtSeq) -> bool {
     condition.len() > 1
 }
 
-fn time_inner_stmt_needs_trailing_comment(stmt: &Stmt) -> bool {
-    match &stmt.command {
-        Command::Simple(_)
-        | Command::Builtin(_)
-        | Command::Decl(_)
-        | Command::Compound(CompoundCommand::Arithmetic(_) | CompoundCommand::Conditional(_)) => {
-            true
-        }
-        Command::Binary(command) => time_inner_stmt_needs_trailing_comment(&command.right),
-        _ => false,
-    }
-}
-
 impl<'source, 'facts, S> ShellRenderer<'source, 'facts, S>
 where
     S: StreamSink,
@@ -55,7 +42,17 @@ where
         match command.syntax {
             IfSyntax::ThenFi { .. } => self.format_then_fi_if(command),
             IfSyntax::Brace { .. } => self.format_brace_if(command),
+            IfSyntax::Mixed { .. } => {
+                self.write_source_verbatim(command.span);
+                Ok(())
+            }
         }
+    }
+
+    /// zsh's mixed and short forms keep their exact spelling.
+    pub(super) fn write_source_verbatim(&mut self, span: Span) {
+        let text = span.slice(self.source());
+        self.write_verbatim(text);
     }
 
     pub(super) fn format_then_fi_if(&mut self, command: &IfCommand) -> Result<()> {
@@ -647,6 +644,9 @@ where
                 self.write_text(prefix);
                 self.format_brace_group(plan.body(), plan.upper_bound())?;
             }
+            CompoundBodyLayout::ListEnd => {
+                self.format_multiline_compound_body_plan(plan, "end", "")?;
+            }
         }
         Ok(())
     }
@@ -663,6 +663,13 @@ where
         self.write_text(open);
         if let Some(span) = plan.open_suffix_span() {
             self.write_suffix_comment_after_span(span, false);
+        } else if close == "done"
+            && let Some(do_start) = plan.site().open_keyword_start(self.source())
+        {
+            let do_span = self
+                .source_map()
+                .span_for_offsets(do_start, do_start + "do".len());
+            self.write_condition_separator_suffix_comment(do_span);
         }
         self.format_body_with_upper_bound_and_open_blank(
             body,
@@ -679,21 +686,44 @@ where
 
     pub(super) fn format_foreach(&mut self, command: &ForeachCommand) -> Result<()> {
         self.write_text("foreach ");
-        self.write_text(command.variable.as_ref());
+        for (index, target) in command.targets.iter().enumerate() {
+            if index > 0 {
+                self.write_space();
+            }
+            self.write_word(&target.word);
+        }
         let site = CompoundBodySite::foreach_command(
             command,
             self.source_map(),
             self.facts().compound_close_span_for_span(command.span),
         );
         match command.syntax {
-            ForeachSyntax::ParenBrace { .. } => {
+            ForeachSyntax::ParenBrace { .. }
+            | ForeachSyntax::ParenDoDone { .. }
+            | ForeachSyntax::ParenEnd { .. } => {
                 self.write_parenthesized_word_list(Some(&command.words));
+            }
+            ForeachSyntax::InDoDone { .. }
+            | ForeachSyntax::InBrace { .. }
+            | ForeachSyntax::InEnd { .. } => {
+                self.write_for_in_words(Some(&command.words), None);
+            }
+        }
+        match command.syntax {
+            ForeachSyntax::ParenBrace { .. } => {
                 let plan = CompoundBodyPlan::brace_group(site, " ", self.render_context());
                 self.format_compound_body_plan(plan)?;
             }
-            ForeachSyntax::InDoDone { .. } => {
-                self.write_for_in_words(Some(&command.words), None);
+            ForeachSyntax::InBrace { .. } => {
+                let plan = CompoundBodyPlan::brace_group(site, "; ", self.render_context());
+                self.format_compound_body_plan(plan)?;
+            }
+            ForeachSyntax::InDoDone { .. } | ForeachSyntax::ParenDoDone { .. } => {
                 let plan = CompoundBodyPlan::do_done(site, self.render_context());
+                self.format_compound_body_plan(plan)?;
+            }
+            ForeachSyntax::ParenEnd { .. } | ForeachSyntax::InEnd { .. } => {
+                let plan = CompoundBodyPlan::end_keyword(site, self.render_context());
                 self.format_compound_body_plan(plan)?;
             }
         }
@@ -701,6 +731,11 @@ where
     }
 
     pub(super) fn format_select(&mut self, command: &SelectCommand) -> Result<()> {
+        // Without `do`, or without a word list (which selects from "$@"), keep the zsh spelling.
+        if command.done_span.is_none() || command.words.is_empty() {
+            self.write_source_verbatim(command.span);
+            return Ok(());
+        }
         self.write_text("select ");
         self.write_text(command.variable.as_ref());
         self.write_for_in_words(Some(&command.words), None);
@@ -715,6 +750,10 @@ where
     }
 
     pub(super) fn format_while(&mut self, command: &WhileCommand) -> Result<()> {
+        if command.done_span.is_none() && !body_is_single_brace_group(&command.body) {
+            self.write_source_verbatim(command.span);
+            return Ok(());
+        }
         let site = CompoundBodySite::while_command(
             command,
             self.source_map(),
@@ -724,6 +763,10 @@ where
     }
 
     pub(super) fn format_until(&mut self, command: &UntilCommand) -> Result<()> {
+        if command.done_span.is_none() && !body_is_single_brace_group(&command.body) {
+            self.write_source_verbatim(command.span);
+            return Ok(());
+        }
         let site = CompoundBodySite::until_command(
             command,
             self.source_map(),
@@ -772,7 +815,8 @@ where
 
         self.write_text("case ");
         self.write_word(&command.word);
-        self.write_text(" in");
+        self.write_space();
+        self.write_text(case_open_text(command));
         self.write_case_open_suffix(command);
         if matches!(&style, CaseLayoutStyle::Compact) {
             for item in &command.cases {
@@ -782,7 +826,8 @@ where
                     case_item_body_upper_bound(item, body_fallback_upper_bound),
                 )?;
             }
-            self.write_text(" esac");
+            self.write_space();
+            self.write_text(case_close_text(command));
             self.write_close_suffix_after_span(esac_span);
         } else if let CaseLayoutStyle::Multiline {
             header_item_count,
@@ -821,7 +866,7 @@ where
                     self.emit_case_suffix_comments_before_esac(command, &comments, esac_span);
                 }
             }
-            self.write_text("esac");
+            self.write_text(case_close_text(command));
             self.write_close_suffix_after_span(esac_span);
         }
         Ok(())
@@ -857,12 +902,38 @@ where
         let line_end = between.find('\n').unwrap_or(between.len());
         let header = &between[..line_end];
         let header = header.trim_start_matches([' ', '\t']);
-        let Some(suffix) = header.strip_prefix("in") else {
+        let Some(suffix) = header.strip_prefix(case_open_text(command)) else {
             return;
         };
         if suffix.trim_start().starts_with('#') {
             self.write_space();
             self.write_text(suffix.trim_start().trim_end_matches([' ', '\t', '\r']));
+        }
+    }
+
+    /// zsh needs the optional `(` around patterns with blanks or a leading `(` or `#`.
+    pub(super) fn write_case_pattern_wrapper_if_needed(&mut self, item: &CaseItem) {
+        if self.options().dialect() != shucked_parser::ShellDialect::Zsh {
+            return;
+        }
+        let source = self.source();
+        let had_wrapper = item.patterns.first().is_some_and(|first| {
+            source[..first.span.start.offset()]
+                .trim_end_matches([' ', '\t'])
+                .ends_with('(')
+        });
+        // Without the wrapper a leading `#` starts a comment and a leading `(` becomes the wrapper.
+        let leading_char_needs_wrapper = item
+            .patterns
+            .first()
+            .is_some_and(|first| first.span.slice(source).starts_with(['(', '#']));
+        let needs_wrapper = had_wrapper && leading_char_needs_wrapper
+            || item
+                .patterns
+                .iter()
+                .any(|pattern| has_unquoted_blank(pattern.span.slice(source)));
+        if needs_wrapper {
+            self.write_text("(");
         }
     }
 
@@ -891,6 +962,7 @@ where
         if base_indent > 0 {
             self.write_case_prefix(base_indent);
         }
+        self.write_case_pattern_wrapper_if_needed(item);
         for (index, word) in item.patterns.iter().enumerate() {
             if index > 0 {
                 let previous = &item.patterns[index - 1];
@@ -1247,6 +1319,10 @@ where
     }
 
     pub(super) fn format_arithmetic_for(&mut self, command: &ArithmeticForCommand) -> Result<()> {
+        if command.done_span.is_none() && !body_is_single_brace_group(&command.body) {
+            self.write_source_verbatim(command.span);
+            return Ok(());
+        }
         let source = self.source();
         let init = slice_span(source, command.init_span);
         let condition = command
@@ -1297,23 +1373,8 @@ where
         if let Some(command) = &command.command {
             self.write_space();
             self.format_stmt(command)?;
-            self.write_time_inner_trailing_comment(command);
         }
         Ok(())
-    }
-
-    pub(super) fn write_time_inner_trailing_comment(&mut self, stmt: &Stmt) {
-        if !time_inner_stmt_needs_trailing_comment(stmt) {
-            return;
-        }
-        let Some(comment) = self
-            .facts()
-            .close_suffix_comment_plan_after_span(stmt_format_span(stmt))
-            .map(|plan| plan.comment())
-        else {
-            return;
-        };
-        self.emit_trailing_comments_for_stmt(&[comment]);
     }
 
     pub(super) fn format_conditional(&mut self, command: &ConditionalCommand) -> Result<()> {
@@ -1341,6 +1402,13 @@ where
     }
 
     pub(super) fn format_function(&mut self, function: &FunctionDef) -> Result<()> {
+        // zsh's `function name ... [term] sublist`: rewriting it could fold the body into the names.
+        if function.header.function_keyword_span.is_some()
+            && !matches!(function.body.command, Command::Compound(_))
+        {
+            self.write_source_verbatim(function.span);
+            return Ok(());
+        }
         let header_comment = self.function_header_trailing_comment(function);
         self.format_named_function_header(function);
         if self.options().function_next_line() {
@@ -1692,7 +1760,7 @@ where
         preserve_open_blank: bool,
         first_leading_min_offset: Option<usize>,
     ) -> Result<()> {
-        if commands.is_empty() {
+        if commands.is_empty() && commands.trailing_comments.is_empty() {
             return Ok(());
         }
 
@@ -1792,6 +1860,29 @@ where
             ConditionalExpr::VarRef(reference) => {
                 self.write_var_ref(reference);
                 Ok(())
+            }
+            ConditionalExpr::Module(expr) => {
+                self.format_conditional_module(expr);
+                Ok(())
+            }
+        }
+    }
+
+    fn format_conditional_module(&mut self, expression: &ConditionalModuleExpr) {
+        match (expression.form, expression.operands.as_slice()) {
+            (ConditionalModuleForm::Infix, [left, right]) => {
+                self.write_word(left);
+                self.write_space();
+                self.write_word(&expression.name);
+                self.write_space();
+                self.write_word(right);
+            }
+            _ => {
+                self.write_word(&expression.name);
+                for operand in &expression.operands {
+                    self.write_space();
+                    self.write_word(operand);
+                }
             }
         }
     }
@@ -1906,4 +1997,44 @@ where
         }
         self.write_indent_units(levels);
     }
+}
+
+fn has_unquoted_blank(text: &str) -> bool {
+    let mut quote = None;
+    let mut escaped = false;
+    for ch in text.chars() {
+        match (quote, ch) {
+            _ if escaped => escaped = false,
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, ' ' | '\t' | '\n') => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// zsh also spells a case command `case word { ... }`, and the formatter keeps that spelling.
+pub(super) fn case_open_text(command: &CaseCommand) -> &'static str {
+    match command.open {
+        CaseDelimiter::Keyword => "in",
+        CaseDelimiter::Brace => "{",
+    }
+}
+
+pub(super) fn case_close_text(command: &CaseCommand) -> &'static str {
+    match command.close {
+        CaseDelimiter::Keyword => "esac",
+        CaseDelimiter::Brace => "}",
+    }
+}
+
+/// zsh loops store a `{ list }` body as one brace group; a short or empty body is anything else.
+fn body_is_single_brace_group(body: &StmtSeq) -> bool {
+    matches!(
+        body.as_slice(),
+        [stmt] if matches!(stmt.command, Command::Compound(CompoundCommand::BraceGroup(_)))
+    )
 }

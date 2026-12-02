@@ -2,10 +2,11 @@ use std::cell::RefCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use shucked_ast::{
-    BinaryOp, BourneParameterExpansion, BuiltinCommand, Command, CompoundCommand, FunctionDef,
-    Name, ParameterExpansion, ParameterExpansionSyntax, ParameterOp, Position, RedirectKind, Span,
-    Stmt, StmtSeq, StmtTerminator, VarRef, Word, WordPart, WordPartNode, static_word_text,
-    word_is_standalone_status_capture, word_is_standalone_variable_like,
+    BinaryOp, BourneParameterExpansion, BraceGroupCommand, BuiltinCommand, Command,
+    CompoundCommand, FunctionDef, Name, ParameterExpansion, ParameterExpansionSyntax, ParameterOp,
+    Position, RedirectKind, Span, Stmt, StmtSeq, StmtTerminator, VarRef, Word, WordPart,
+    WordPartNode, static_word_text, word_is_standalone_status_capture,
+    word_is_standalone_variable_like,
 };
 use shucked_semantic::{
     AssignmentValueOrigin, BindingAttributes, BindingKind, BindingOrigin, CallSite,
@@ -4604,7 +4605,9 @@ fn command_terminal_flow_kind(command: &Command) -> TerminalFlowKind {
                 .map(|case| stmt_seq_terminal_flow_kind(&case.body)),
             true,
         ),
-        Command::Compound(CompoundCommand::BraceGroup(body)) => stmt_seq_terminal_flow_kind(body),
+        Command::Compound(CompoundCommand::BraceGroup(BraceGroupCommand { body, .. })) => {
+            stmt_seq_terminal_flow_kind(body)
+        }
         Command::Compound(CompoundCommand::Time(command)) => command
             .command
             .as_deref()

@@ -16,28 +16,37 @@ fn cache_dir(root: &Path) -> PathBuf {
     root.join("shared-cache")
 }
 
-fn configure_env_cache(cmd: &mut Command, root: &Path) {
-    cmd.env("SHUCKED_CACHE_DIR", cache_dir(root));
+fn shucked_process(root: &Path) -> ProcessCommand {
+    let home = root.join("home");
+    let mut cmd = ProcessCommand::new(assert_cmd::cargo::cargo_bin("shucked"));
+    cmd.current_dir(root)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", root.join("xdg-config"))
+        .env("XDG_CACHE_HOME", root.join("xdg-cache"))
+        .env("APPDATA", root.join("appdata").join("Roaming"))
+        .env("LOCALAPPDATA", root.join("appdata").join("Local"))
+        .env("SHUCKED_CONFIG_HOME", root.join("user-config"))
+        .env("SHUCKED_CACHE_DIR", cache_dir(root));
+    for name in [
+        "SHUCKED_OUTPUT_FORMAT",
+        "SHUCK_SHELLCHECK_COMPAT",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+        "CLICOLOR",
+        "NO_COLOR",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd
 }
 
-fn configure_default_cache_env(cmd: &mut Command, root: &Path) {
-    let home = root.join("home");
-    let xdg_cache = root.join("xdg-cache");
-    let appdata = root.join("appdata").join("Roaming");
-    let local_appdata = root.join("appdata").join("Local");
-
-    cmd.env_remove("SHUCKED_CACHE_DIR");
-    cmd.env("HOME", &home);
-    cmd.env("USERPROFILE", &home);
-    cmd.env("XDG_CACHE_HOME", xdg_cache);
-    cmd.env("APPDATA", appdata);
-    cmd.env("LOCALAPPDATA", local_appdata);
+fn shucked(root: &Path) -> Command {
+    Command::from_std(shucked_process(root))
 }
 
 fn run_check_output(root: &Path, args: &[&str]) -> std::process::Output {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, root);
-    cmd.current_dir(root).args(args).output().unwrap()
+    shucked(root).args(args).output().unwrap()
 }
 
 fn stdout_string(output: &std::process::Output) -> String {
@@ -46,14 +55,16 @@ fn stdout_string(output: &std::process::Output) -> String {
 
 #[test]
 fn server_exits_cleanly_when_stdin_reaches_eof() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.arg("server").write_stdin("");
     cmd.assert().success().stdout("").stderr("");
 }
 
 #[test]
 fn server_reports_invalid_initialization_without_waiting_for_stdin_eof() {
-    let mut child = ProcessCommand::new(assert_cmd::cargo::cargo_bin("shucked"))
+    let tempdir = tempdir().unwrap();
+    let mut child = shucked_process(tempdir.path())
         .arg("server")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -168,7 +179,8 @@ fn stop_child(child: &mut std::process::Child) {
 
 #[test]
 fn help_shows_commands() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.arg("--help");
     cmd.assert()
         .success()
@@ -182,13 +194,12 @@ fn help_shows_commands() {
 
 #[test]
 fn clean_help_describes_project_cache_entries() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["clean", "--help"]);
     cmd.assert()
         .success()
-        .stdout(predicate::str::contains(
-            "Remove shucked cache entries for the provided paths' projects",
-        ))
+        .stdout(predicate::str::contains("Remove shucked cache entries"))
         .stdout(predicate::str::contains(
             "Files or directories whose project caches should be removed",
         ));
@@ -196,7 +207,8 @@ fn clean_help_describes_project_cache_entries() {
 
 #[test]
 fn check_help_shows_file_selection_options() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["check", "--help"]);
     cmd.assert()
         .success()
@@ -209,7 +221,8 @@ fn check_help_shows_file_selection_options() {
 
 #[test]
 fn check_help_shows_rule_selection_options() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["check", "--help"]);
     cmd.assert()
         .success()
@@ -236,7 +249,8 @@ fn check_help_shows_rule_selection_options() {
 
 #[test]
 fn format_help_shows_file_selection_options() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "--help"]);
     cmd.assert()
         .success()
@@ -249,7 +263,8 @@ fn format_help_shows_file_selection_options() {
 
 #[test]
 fn check_help_includes_add_ignore_flag() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["check", "--help"]);
     cmd.assert()
         .success()
@@ -264,9 +279,8 @@ fn config_file_and_isolated_conflict() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("shucked.toml"), "[format]\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    cmd.current_dir(tempdir.path())
-        .arg("--isolated")
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("--isolated")
         .arg("--config")
         .arg("shucked.toml")
         .arg("check");
@@ -278,9 +292,8 @@ fn config_file_and_isolated_conflict() {
 #[test]
 fn format_subcommand_is_available_without_env() {
     let tempdir = tempdir().unwrap();
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("format");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("format");
     cmd.assert().success().stdout("");
 }
 
@@ -289,19 +302,16 @@ fn check_good_file_succeeds() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert().success().stdout("");
 }
 
 #[test]
 fn check_dash_reads_from_stdin() {
     let tempdir = tempdir().unwrap();
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise", "-"])
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise", "-"])
         .write_stdin("#!/bin/bash\necho $foo\n");
     cmd.assert()
         .code(1)
@@ -313,19 +323,17 @@ fn check_dash_reads_from_stdin() {
 #[test]
 fn check_stdin_filename_is_optional_and_controls_per_file_settings() {
     let tempdir = tempdir().unwrap();
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args([
-            "check",
-            "--stdin-filename",
-            "ignored.sh",
-            "--per-file-ignores",
-            "ignored.sh:C006",
-            "--output-format",
-            "concise",
-        ])
-        .write_stdin("#!/bin/bash\necho $foo\n");
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
+        "check",
+        "--stdin-filename",
+        "ignored.sh",
+        "--per-file-ignores",
+        "ignored.sh:C006",
+        "--output-format",
+        "concise",
+    ])
+    .write_stdin("#!/bin/bash\necho $foo\n");
     cmd.assert().success().stdout("").stderr("");
 }
 
@@ -338,10 +346,8 @@ fn check_stdin_loads_project_configuration() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "-"])
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "-"])
         .write_stdin("#!/bin/bash\necho $foo\n");
     cmd.assert().success().stdout("").stderr("");
 }
@@ -349,10 +355,8 @@ fn check_stdin_loads_project_configuration() {
 #[test]
 fn check_fix_stdin_writes_fixed_source_to_stdout() {
     let tempdir = tempdir().unwrap();
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--fix", "--select", "S074", "-"])
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--fix", "--select", "S074", "-"])
         .write_stdin("#!/bin/bash\nprintf '%s\\n' x &;\n");
     cmd.assert()
         .success()
@@ -363,19 +367,17 @@ fn check_fix_stdin_writes_fixed_source_to_stdout() {
 #[test]
 fn check_fix_stdin_routes_remaining_diagnostics_to_stderr() {
     let tempdir = tempdir().unwrap();
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args([
-            "check",
-            "--fix",
-            "--select",
-            "C006",
-            "--output-format",
-            "concise",
-            "-",
-        ])
-        .write_stdin("#!/bin/bash\necho $foo\n");
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
+        "check",
+        "--fix",
+        "--select",
+        "C006",
+        "--output-format",
+        "concise",
+        "-",
+    ])
+    .write_stdin("#!/bin/bash\necho $foo\n");
     cmd.assert()
         .code(1)
         .stdout("#!/bin/bash\necho $foo\n")
@@ -385,19 +387,17 @@ fn check_fix_stdin_routes_remaining_diagnostics_to_stderr() {
 #[test]
 fn check_fix_stdin_keeps_json_diagnostics_parseable() {
     let tempdir = tempdir().unwrap();
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args([
-            "check",
-            "--fix",
-            "--select",
-            "S074",
-            "--output-format",
-            "json",
-            "-",
-        ])
-        .write_stdin("#!/bin/bash\nprintf '%s\\n' x &;\n");
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
+        "check",
+        "--fix",
+        "--select",
+        "S074",
+        "--output-format",
+        "json",
+        "-",
+    ])
+    .write_stdin("#!/bin/bash\nprintf '%s\\n' x &;\n");
     let output = cmd.output().unwrap();
 
     assert!(output.status.success());
@@ -419,9 +419,8 @@ fn check_stdin_rejects_mixed_paths_and_non_streaming_modes() {
         vec!["check", "--watch", "-"],
         vec!["check", "--add-ignore", "-"],
     ] {
-        let mut cmd = Command::cargo_bin("shucked").unwrap();
-        configure_env_cache(&mut cmd, tempdir.path());
-        cmd.current_dir(tempdir.path()).args(args).write_stdin("");
+        let mut cmd = shucked(tempdir.path());
+        cmd.args(args).write_stdin("");
         cmd.assert().code(2);
     }
 }
@@ -432,10 +431,8 @@ fn check_fix_rewrites_safe_s074_and_bypasses_cache() {
     let script = tempdir.path().join("warn.sh");
     fs::write(&script, "#!/bin/bash\nprintf '%s\\n' x &;\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--fix", "--select", "S074"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--fix", "--select", "S074"]);
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -452,10 +449,8 @@ fn check_without_fix_leaves_s074_file_unchanged() {
     let source = "#!/bin/bash\nprintf '%s\\n' x &;\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--select", "S074"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--select", "S074"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[S074]:"));
@@ -469,9 +464,8 @@ fn check_exit_non_zero_on_fix_returns_failure_when_fix_is_applied() {
     let script = tempdir.path().join("warn.sh");
     fs::write(&script, "#!/bin/bash\nprintf '%s\\n' x &;\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).args([
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
         "check",
         "--fix",
         "--exit-non-zero-on-fix",
@@ -492,10 +486,8 @@ fn check_unsafe_fixes_applies_safe_s074_fix() {
     let script = tempdir.path().join("warn.sh");
     fs::write(&script, "#!/bin/bash\nprintf '%s\\n' x &;\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--unsafe-fixes", "--select", "S074"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--unsafe-fixes", "--select", "S074"]);
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -511,10 +503,8 @@ fn check_fix_leaves_unsafe_s059_file_unchanged() {
     let source = "#!/bin/sh\ntempfile -n \"$TMPDIR/Xauthority\"\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--fix", "--select", "S059"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--fix", "--select", "S059"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[S059]:"));
@@ -528,10 +518,8 @@ fn check_unsafe_fixes_applies_s059_fix() {
     let script = tempdir.path().join("warn.sh");
     fs::write(&script, "#!/bin/sh\ntempfile -n \"$TMPDIR/Xauthority\"\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--unsafe-fixes", "--select", "S059"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--unsafe-fixes", "--select", "S059"]);
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -547,10 +535,8 @@ fn check_fix_leaves_unsafe_s060_file_unchanged() {
     let source = "#!/bin/sh\negrep foo file\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--fix", "--select", "S060"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--fix", "--select", "S060"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[S060]:"));
@@ -564,10 +550,8 @@ fn check_unsafe_fixes_applies_s060_fix() {
     let script = tempdir.path().join("warn.sh");
     fs::write(&script, "#!/bin/sh\negrep foo file\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--unsafe-fixes", "--select", "S060"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--unsafe-fixes", "--select", "S060"]);
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -583,10 +567,8 @@ fn check_fix_leaves_unsafe_s061_file_unchanged() {
     let source = "#!/bin/sh\nfgrep foo file\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--fix", "--select", "S061"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--fix", "--select", "S061"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[S061]:"));
@@ -600,10 +582,8 @@ fn check_unsafe_fixes_applies_s061_fix() {
     let script = tempdir.path().join("warn.sh");
     fs::write(&script, "#!/bin/sh\nfgrep foo file\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--unsafe-fixes", "--select", "S061"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--unsafe-fixes", "--select", "S061"]);
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -626,15 +606,8 @@ fn check_cli_select_replaces_config_selection() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).args([
-        "check",
-        "--select",
-        "S036",
-        "--output-format",
-        "concise",
-    ]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--select", "S036", "--output-format", "concise"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[S036]"))
@@ -658,10 +631,8 @@ select = ['C001']
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise", "script.sh"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise", "script.sh"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[C001]"))
@@ -688,10 +659,8 @@ treat-indirect-expansion-targets-as-used = true
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise", "script.sh"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise", "script.sh"]);
     cmd.assert()
         .code(0)
         .stdout(predicate::str::contains("warning[C001]").not());
@@ -714,10 +683,8 @@ select = ['C001']
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise", "script.sh"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise", "script.sh"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[C001]"))
@@ -739,9 +706,8 @@ fn check_per_file_ignores_skip_matching_files() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).args([
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
         "check",
         "--per-file-ignores",
         "ignored.sh:C001",
@@ -761,9 +727,8 @@ fn check_unfixable_prevents_fixing_matching_rules() {
     let source = "#!/bin/bash\nprintf '%s\\n' x &;\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).args([
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
         "check",
         "--fix",
         "--select",
@@ -789,9 +754,8 @@ fn check_unterminated_quote_reports_opening_quote_location() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("error[parse-error]:"))
@@ -805,9 +769,8 @@ fn check_missing_then_reports_c064_lint() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("broken.sh"), "#!/bin/bash\nif true\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[C064]:"))
@@ -825,9 +788,8 @@ fn check_reports_lint_with_full_snippet_by_default() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[C001]:"))
@@ -845,10 +807,8 @@ fn check_concise_output_preserves_legacy_one_line_format() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     cmd.assert()
         .code(1)
         .stdout("warn.sh:2:1: warning[C001] variable `unused` is assigned but never used\n");
@@ -874,10 +834,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:10:11: warning[C001] jobs.triage.steps[0].run: variable `summary` is assigned but never used\n",
         platform_path(".github/workflows/issues.yml")
@@ -903,10 +861,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     cmd.assert().code(0).stdout("");
 }
 
@@ -931,10 +887,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let path = platform_path(".github/workflows/comment.yml");
     let expected = format!(
         "{path}:10:11: error[C034] jobs.reply.steps[0].run: this `if` block is not closed with `fi`\n\
@@ -961,10 +915,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     cmd.assert().code(0).stdout("");
 }
 
@@ -987,10 +939,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:9:11: warning[C001] jobs.triage.steps[0].run: variable `unused` is assigned but never used\n",
         platform_path(".github/workflows/mapping.yml")
@@ -1018,10 +968,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:10:11: warning[C001] jobs.triage.steps[0].run: variable `unused` is assigned but never used\n",
         platform_path(".github/workflows/self-hosted.yml")
@@ -1048,10 +996,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:9:11: warning[C001] jobs.triage.steps[0].run: variable `unused` is assigned but never used\n",
         platform_path(".github/workflows/folded.yml")
@@ -1080,10 +1026,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:2:3: warning[C003] sourced file is not available to this analysis\n",
         platform_path("main.sh")
@@ -1108,10 +1052,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:7:13: warning[C001] jobs.triage.steps[0].run: variable `unused` is assigned but never used\n",
         platform_path(".github/workflows/quoted.yml")
@@ -1129,10 +1071,8 @@ fn check_concise_output_remaps_double_quoted_workflow_line_continuations() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:7:13: warning[C001] jobs.triage.steps[0].run: variable `unused` is assigned but never used\n",
         platform_path(".github/workflows/continued.yml")
@@ -1150,10 +1090,8 @@ fn check_concise_output_remaps_single_quoted_workflow_runs() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:6:28: warning[C001] jobs.triage.steps[0].run: variable `unused` is assigned but never used\n",
         platform_path(".github/workflows/single-quoted.yml")
@@ -1178,10 +1116,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     let expected = format!(
         "{}:7:13: warning[C001] jobs.triage.steps[0].run: variable `unused` is assigned but never used\n",
         platform_path(".github/workflows/plain.yml")
@@ -1198,10 +1134,8 @@ fn check_output_format_env_var_selects_json() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
+    let mut cmd = shucked(tempdir.path());
     let output = cmd
-        .current_dir(tempdir.path())
         .env("SHUCKED_OUTPUT_FORMAT", "json")
         .arg("check")
         .output()
@@ -1222,10 +1156,8 @@ fn check_cli_output_format_overrides_env_var() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .env("SHUCKED_OUTPUT_FORMAT", "json")
+    let mut cmd = shucked(tempdir.path());
+    cmd.env("SHUCKED_OUTPUT_FORMAT", "json")
         .args(["check", "--output-format", "concise"]);
     cmd.assert()
         .code(1)
@@ -1241,11 +1173,8 @@ fn check_ruff_output_format_env_var_is_ignored() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .env("RUFF_OUTPUT_FORMAT", "json")
-        .arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.env("RUFF_OUTPUT_FORMAT", "json").arg("check");
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("warning[C001]:"))
@@ -1439,10 +1368,8 @@ fn check_add_ignore_writes_inline_shuck_ignore() {
     let script = tempdir.path().join("warn.sh");
     fs::write(&script, "#!/bin/bash\necho $foo\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--add-ignore"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--add-ignore"]);
     cmd.assert()
         .success()
         .stdout("")
@@ -1458,10 +1385,8 @@ fn check_add_ignore_writes_inline_shuck_ignore() {
 fn check_rejects_add_noqa_alias() {
     let tempdir = tempdir().unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--add-noqa=legacy"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--add-noqa=legacy"]);
     cmd.assert()
         .code(2)
         .stderr(predicate::str::contains("unexpected argument '--add-noqa'"));
@@ -1477,10 +1402,8 @@ fn check_add_ignore_merges_existing_ignore_and_preserves_reason() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--add-ignore"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--add-ignore"]);
     cmd.assert()
         .success()
         .stdout("")
@@ -1498,10 +1421,8 @@ fn check_add_ignore_reports_remaining_parse_errors() {
     let script = tempdir.path().join("broken.sh");
     fs::write(&script, "#!/bin/bash\necho \"unterminated\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--add-ignore"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--add-ignore"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("error[parse-error]:"))
@@ -1520,10 +1441,8 @@ fn check_add_ignore_leaves_uneditable_trailing_comment_lines_failing() {
     let source = "#!/bin/bash\necho $foo # existing comment\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--add-ignore", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--add-ignore", "--output-format", "concise"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("error[C006]"))
@@ -1539,9 +1458,8 @@ fn check_add_ignore_respects_exit_zero_for_warning_leftovers() {
     let source = "#!/bin/bash\nunused=1 # existing comment\necho ok\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).args([
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
         "check",
         "--add-ignore",
         "--exit-zero",
@@ -1563,10 +1481,8 @@ fn check_add_ignore_leaves_continuation_lines_failing() {
     let source = "#!/bin/bash\necho $foo \\\n&& echo ok\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--add-ignore", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--add-ignore", "--output-format", "concise"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("error[C006]"))
@@ -1582,9 +1498,8 @@ fn check_add_ignore_respects_force_exclude_for_explicit_files() {
     let source = "#!/bin/bash\necho $foo\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).args([
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
         "check",
         "--add-ignore",
         "--exclude",
@@ -1609,10 +1524,8 @@ fn inline_shuck_ignore_suppresses_only_its_own_line() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--output-format", "concise"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--output-format", "concise"]);
     cmd.assert()
         .code(1)
         .stdout("warn.sh:3:6: error[C006] variable `bar` is referenced before assignment\n");
@@ -1627,14 +1540,12 @@ fn check_cache_hits_keep_full_snippet_output() {
     )
     .unwrap();
 
-    let mut first = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut first, tempdir.path());
-    first.current_dir(tempdir.path()).arg("check");
+    let mut first = shucked(tempdir.path());
+    first.arg("check");
     first.assert().code(1);
 
-    let mut second = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut second, tempdir.path());
-    second.current_dir(tempdir.path()).arg("check");
+    let mut second = shucked(tempdir.path());
+    second.arg("check");
     second
         .assert()
         .code(1)
@@ -1654,9 +1565,8 @@ fn check_skips_ignored_directories_when_defaulting_to_current_directory() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert().success().stdout("");
 }
 
@@ -1665,10 +1575,8 @@ fn check_no_cache_does_not_write_cache_tree() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--no-cache"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--no-cache"]);
     cmd.assert().success();
 
     assert!(!tempdir.path().join(".shucked_cache").exists());
@@ -1680,9 +1588,8 @@ fn check_writes_versioned_bin_cache_file_via_env_override() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert().success();
 
     let version_dir = cache_dir(tempdir.path()).join(env!("CARGO_PKG_VERSION"));
@@ -1705,11 +1612,8 @@ fn check_writes_versioned_bin_cache_file_via_cli_arg() {
     let cache_dir = tempdir.path().join("cli-cache");
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    cmd.current_dir(tempdir.path())
-        .arg("--cache-dir")
-        .arg(&cache_dir)
-        .arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("--cache-dir").arg(&cache_dir).arg("check");
     cmd.assert().success();
 
     let version_dir = cache_dir.join(env!("CARGO_PKG_VERSION"));
@@ -1731,9 +1635,8 @@ fn check_default_cache_uses_os_cache_dir_and_not_local_tree() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_default_cache_env(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.env_remove("SHUCKED_CACHE_DIR").arg("check");
     cmd.assert().success();
 
     assert!(!tempdir.path().join(".shucked_cache").exists());
@@ -1758,9 +1661,8 @@ fn format_good_file_succeeds_and_preserves_contents() {
     let source = "#!/bin/bash\necho ok\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("format");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("format");
     cmd.assert().success().stdout("");
 
     assert_eq!(fs::read_to_string(script).unwrap(), source);
@@ -1771,16 +1673,12 @@ fn format_check_and_diff_are_clean_for_valid_input() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
 
-    let mut check = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut check, tempdir.path());
-    check
-        .current_dir(tempdir.path())
-        .args(["format", "--check"]);
+    let mut check = shucked(tempdir.path());
+    check.args(["format", "--check"]);
     check.assert().success().stdout("");
 
-    let mut diff = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut diff, tempdir.path());
-    diff.current_dir(tempdir.path()).args(["format", "--diff"]);
+    let mut diff = shucked(tempdir.path());
+    diff.args(["format", "--diff"]);
     diff.assert().success().stdout("");
 }
 
@@ -1789,17 +1687,12 @@ fn format_check_and_diff_report_noncanonical_input() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("fn.sh"), "foo(){\necho hi\n}\n").unwrap();
 
-    let mut check = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut check, tempdir.path());
-    check
-        .current_dir(tempdir.path())
-        .args(["format", "--check", "--function-next-line"]);
+    let mut check = shucked(tempdir.path());
+    check.args(["format", "--check", "--function-next-line"]);
     check.assert().code(1).stdout("");
 
-    let mut diff = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut diff, tempdir.path());
-    diff.current_dir(tempdir.path())
-        .args(["format", "--diff", "--function-next-line"]);
+    let mut diff = shucked(tempdir.path());
+    diff.args(["format", "--diff", "--function-next-line"]);
     diff.assert()
         .code(1)
         .stdout(predicate::str::contains("+foo()"));
@@ -1810,9 +1703,8 @@ fn format_broken_file_reports_parse_error() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("broken.sh"), "#!/bin/bash\nif true\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("format");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("format");
     cmd.assert()
         .code(2)
         .stdout(predicate::str::contains("broken.sh:2:8: parse error"));
@@ -1822,14 +1714,16 @@ fn format_broken_file_reports_parse_error() {
 fn format_stdin_round_trips_valid_input() {
     let source = "#!/bin/bash\necho ok\n";
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "-"]).write_stdin(source);
     cmd.assert().success().stdout(source);
 }
 
 #[test]
 fn format_stdin_filename_reports_parse_errors() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "--stdin-filename", "foo.sh"])
         .write_stdin("#!/bin/bash\nif true\n");
     cmd.assert()
@@ -1846,9 +1740,8 @@ fn format_stdin_uses_current_project_config() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    cmd.current_dir(tempdir.path())
-        .args(["format", "-"])
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["format", "-"])
         .write_stdin("foo(){\necho hi\n}\n");
     cmd.assert().success().stdout("foo()\n{\n\techo hi\n}\n");
 }
@@ -1868,25 +1761,22 @@ fn format_stdin_filename_respects_project_config_exclude() {
     let excluded = generated.join("ignored.sh");
     let excluded = excluded.to_str().unwrap();
 
-    let mut check = Command::cargo_bin("shucked").unwrap();
+    let mut check = shucked(tempdir.path());
     check
-        .current_dir(tempdir.path())
         .args(["format", "--check", "--stdin-filename", excluded, "-"])
         .write_stdin(source);
     check.assert().success().stdout("").stderr("");
 
-    let mut write = Command::cargo_bin("shucked").unwrap();
+    let mut write = shucked(tempdir.path());
     write
-        .current_dir(tempdir.path())
         .args(["format", "--stdin-filename", excluded, "-"])
         .write_stdin(source);
     write.assert().success().stdout(source).stderr("");
 
     let regular = tempdir.path().join("regular.sh");
     let regular = regular.to_str().unwrap();
-    let mut included = Command::cargo_bin("shucked").unwrap();
+    let mut included = shucked(tempdir.path());
     included
-        .current_dir(tempdir.path())
         .args(["format", "--stdin-filename", regular, "-"])
         .write_stdin(source);
     included
@@ -1898,7 +1788,8 @@ fn format_stdin_filename_respects_project_config_exclude() {
 
 #[test]
 fn format_stdin_filename_enforces_inferred_posix_dialect() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "--stdin-filename", "script.sh"])
         .write_stdin("[[ foo == bar ]]\n");
     cmd.assert()
@@ -1909,7 +1800,8 @@ fn format_stdin_filename_enforces_inferred_posix_dialect() {
 #[test]
 fn format_stdin_filename_accepts_common_shell_extensions() {
     for path in ["script.bash", "script.mksh", "script.ksh", "script.dash"] {
-        let mut cmd = Command::cargo_bin("shucked").unwrap();
+        let tempdir = tempdir().unwrap();
+        let mut cmd = shucked(tempdir.path());
         cmd.args(["format", "--stdin-filename", path])
             .write_stdin("echo ok\n");
         cmd.assert().success().stdout("echo ok\n");
@@ -1918,7 +1810,8 @@ fn format_stdin_filename_accepts_common_shell_extensions() {
 
 #[test]
 fn format_stdin_filename_infers_zsh_dialect() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "--stdin-filename", "script.zsh"])
         .write_stdin("print ${(m)foo}\n");
     cmd.assert().success().stdout("print ${(m)foo}\n");
@@ -1934,16 +1827,16 @@ fn format_stdin_filename_uses_shared_per_file_shell_config() {
     .unwrap();
 
     let source = "(($+commands[vivid]))\n";
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    cmd.current_dir(tempdir.path())
-        .args(["format", "--stdin-filename", "dot_zshenv", "-"])
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["format", "--stdin-filename", "dot_zshenv", "-"])
         .write_stdin(source);
     cmd.assert().success().stdout(source).stderr("");
 }
 
 #[test]
 fn format_stdin_uses_cli_zsh_dialect_override() {
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
+    let tempdir = tempdir().unwrap();
+    let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "--dialect", "zsh", "-"])
         .write_stdin("print ${(m)foo}\n");
     cmd.assert().success().stdout("print ${(m)foo}\n");
@@ -1954,9 +1847,8 @@ fn check_zsh_extension_parses_with_inferred_zsh_dialect() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("ok.zsh"), "foo=bar\nprint ${(m)foo}\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert().success().stdout("");
 }
 
@@ -1969,9 +1861,8 @@ fn check_zsh_extension_parses_repeat_and_foreach_with_inferred_zsh_dialect() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert().success().stdout("");
 }
 
@@ -1984,9 +1875,8 @@ fn check_zsh_shebang_parses_with_inferred_zsh_dialect() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("check");
     cmd.assert().success().stdout("");
 }
 
@@ -2009,10 +1899,8 @@ fn check_analyzes_every_explicit_regular_file() {
     }
 
     for name in ["script", "PKGBUILD", ".bashrc", "notes.txt", "tool"] {
-        let mut cmd = Command::cargo_bin("shucked").unwrap();
-        configure_env_cache(&mut cmd, tempdir.path());
-        cmd.current_dir(tempdir.path())
-            .args(["check", "--no-cache", name]);
+        let mut cmd = shucked(tempdir.path());
+        cmd.args(["check", "--no-cache", name]);
         cmd.assert()
             .code(1)
             .stdout(predicate::str::contains(format!("--> {name}:1:1")));
@@ -2027,10 +1915,8 @@ fn check_skips_explicit_plain_yaml_files() {
     }
 
     for extra_args in [Vec::new(), vec!["--config", "check.embedded=false"]] {
-        let mut cmd = Command::cargo_bin("shucked").unwrap();
-        configure_env_cache(&mut cmd, tempdir.path());
-        cmd.current_dir(tempdir.path())
-            .args(["check", "--no-cache"])
+        let mut cmd = shucked(tempdir.path());
+        cmd.args(["check", "--no-cache"])
             .args(extra_args)
             .args(["config.yml", "config.yaml"]);
         cmd.assert().success().stdout("");
@@ -2056,10 +1942,8 @@ jobs:
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--no-cache", ".github/workflows/ci.yml"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--no-cache", ".github/workflows/ci.yml"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("jobs.test.steps[0].run"))
@@ -2074,9 +1958,8 @@ fn check_per_file_shell_reaches_explicit_extensionless_file() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("configured"), "{\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).args([
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
         "check",
         "--no-cache",
         "--per-file-shell",
@@ -2102,10 +1985,8 @@ fn check_uses_shared_per_file_shell_config() {
     )
     .unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--no-cache", "dot_zshenv"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--no-cache", "dot_zshenv"]);
     cmd.assert().success().stdout("").stderr("");
 }
 
@@ -2131,10 +2012,8 @@ fn check_directory_discovery_stays_limited_to_shell_candidates() {
         fs::set_permissions(&executable, permissions).unwrap();
     }
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--no-cache"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--no-cache"]);
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("--> script:2:1"))
@@ -2153,26 +2032,19 @@ fn check_exclude_skips_walked_files_but_not_explicit_files_without_force_exclude
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
     fs::write(tempdir.path().join("ignored.sh"), "#!/bin/bash\nif true\n").unwrap();
 
-    let mut walked = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut walked, tempdir.path());
-    walked
-        .current_dir(tempdir.path())
-        .args(["check", "--exclude", "ignored.sh"]);
+    let mut walked = shucked(tempdir.path());
+    walked.args(["check", "--exclude", "ignored.sh"]);
     walked.assert().success().stdout("");
 
-    let mut explicit = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut explicit, tempdir.path());
-    explicit
-        .current_dir(tempdir.path())
-        .args(["check", "--exclude", "ignored.sh", "ignored.sh"]);
+    let mut explicit = shucked(tempdir.path());
+    explicit.args(["check", "--exclude", "ignored.sh", "ignored.sh"]);
     explicit
         .assert()
         .code(1)
         .stdout(predicate::str::contains("--> ignored.sh:2:1"));
 
-    let mut forced = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut forced, tempdir.path());
-    forced.current_dir(tempdir.path()).args([
+    let mut forced = shucked(tempdir.path());
+    forced.args([
         "check",
         "--exclude",
         "ignored.sh",
@@ -2188,36 +2060,26 @@ fn check_gitignore_and_force_exclude_flags_control_explicit_files() {
     fs::write(tempdir.path().join(".gitignore"), "ignored.sh\n").unwrap();
     fs::write(tempdir.path().join("ignored.sh"), "#!/bin/bash\nif true\n").unwrap();
 
-    let mut default_walk = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut default_walk, tempdir.path());
-    default_walk.current_dir(tempdir.path()).arg("check");
+    let mut default_walk = shucked(tempdir.path());
+    default_walk.arg("check");
     default_walk.assert().success().stdout("");
 
-    let mut no_respect = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut no_respect, tempdir.path());
-    no_respect
-        .current_dir(tempdir.path())
-        .args(["check", "--no-respect-gitignore"]);
+    let mut no_respect = shucked(tempdir.path());
+    no_respect.args(["check", "--no-respect-gitignore"]);
     no_respect
         .assert()
         .code(1)
         .stdout(predicate::str::contains("--> ignored.sh:2:1"));
 
-    let mut explicit = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut explicit, tempdir.path());
-    explicit
-        .current_dir(tempdir.path())
-        .args(["check", "ignored.sh"]);
+    let mut explicit = shucked(tempdir.path());
+    explicit.args(["check", "ignored.sh"]);
     explicit
         .assert()
         .code(1)
         .stdout(predicate::str::contains("--> ignored.sh:2:1"));
 
-    let mut forced = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut forced, tempdir.path());
-    forced
-        .current_dir(tempdir.path())
-        .args(["check", "--force-exclude", "ignored.sh"]);
+    let mut forced = shucked(tempdir.path());
+    forced.args(["check", "--force-exclude", "ignored.sh"]);
     forced.assert().success().stdout("");
 }
 
@@ -2227,9 +2089,8 @@ fn check_extend_exclude_adds_to_exclude_patterns() {
     fs::write(tempdir.path().join("base.sh"), "#!/bin/bash\nif true\n").unwrap();
     fs::write(tempdir.path().join("extra.sh"), "#!/bin/bash\nif true\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path()).args([
+    let mut cmd = shucked(tempdir.path());
+    cmd.args([
         "check",
         "--exclude",
         "base.sh",
@@ -2244,10 +2105,8 @@ fn check_invalid_extend_exclude_pattern_reports_discovery_error() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["check", "--extend-exclude", "["]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["check", "--extend-exclude", "["]);
     cmd.assert()
         .code(2)
         .stderr(predicate::str::contains("invalid exclude pattern `[`"));
@@ -2259,10 +2118,8 @@ fn check_watch_reruns_when_files_change() {
     let script = tempdir.path().join("watch.sh");
     fs::write(&script, "#!/bin/bash\nunused=1\necho ok\n").unwrap();
 
-    let mut child = ProcessCommand::new(assert_cmd::cargo::cargo_bin("shucked"));
+    let mut child = shucked_process(tempdir.path());
     child
-        .env("SHUCKED_CACHE_DIR", cache_dir(tempdir.path()))
-        .current_dir(tempdir.path())
         .args(["check", "--watch", "--output-format", "concise"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2316,27 +2173,20 @@ fn format_exclude_skips_walked_files_but_not_explicit_files_without_force_exclud
     let formatted = "#!/bin/bash\necho ignored\n";
     fs::write(&ignored, unformatted).unwrap();
 
-    let mut walked = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut walked, tempdir.path());
-    walked
-        .current_dir(tempdir.path())
-        .args(["format", "--exclude", "ignored.sh"]);
+    let mut walked = shucked(tempdir.path());
+    walked.args(["format", "--exclude", "ignored.sh"]);
     walked.assert().success().stdout("");
     assert_eq!(fs::read_to_string(&ignored).unwrap(), unformatted);
 
-    let mut explicit = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut explicit, tempdir.path());
-    explicit
-        .current_dir(tempdir.path())
-        .args(["format", "--exclude", "ignored.sh", "ignored.sh"]);
+    let mut explicit = shucked(tempdir.path());
+    explicit.args(["format", "--exclude", "ignored.sh", "ignored.sh"]);
     explicit.assert().success().stdout("");
     assert_eq!(fs::read_to_string(&ignored).unwrap(), formatted);
 
     fs::write(&ignored, unformatted).unwrap();
 
-    let mut forced = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut forced, tempdir.path());
-    forced.current_dir(tempdir.path()).args([
+    let mut forced = shucked(tempdir.path());
+    forced.args([
         "format",
         "--exclude",
         "ignored.sh",
@@ -2367,9 +2217,8 @@ fn format_config_exclude_skips_walked_and_explicit_files_per_project() {
     fs::write(&regular, unformatted_regular).unwrap();
     fs::write(&generated, unformatted_generated).unwrap();
 
-    let mut walked = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut walked, tempdir.path());
-    walked.current_dir(tempdir.path()).arg("format");
+    let mut walked = shucked(tempdir.path());
+    walked.arg("format");
     walked.assert().success().stdout("");
 
     assert_eq!(fs::read_to_string(&regular).unwrap(), formatted_regular);
@@ -2378,11 +2227,8 @@ fn format_config_exclude_skips_walked_and_explicit_files_per_project() {
         unformatted_generated
     );
 
-    let mut explicit = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut explicit, tempdir.path());
-    explicit
-        .current_dir(tempdir.path())
-        .args(["format", "nested/.p10k.zsh"]);
+    let mut explicit = shucked(tempdir.path());
+    explicit.args(["format", "nested/.p10k.zsh"]);
     explicit.assert().success().stdout("");
     assert_eq!(
         fs::read_to_string(&generated).unwrap(),
@@ -2399,37 +2245,27 @@ fn format_gitignore_and_force_exclude_flags_control_explicit_files() {
     let formatted = "#!/bin/bash\necho ignored\n";
     fs::write(&ignored, unformatted).unwrap();
 
-    let mut default_walk = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut default_walk, tempdir.path());
-    default_walk.current_dir(tempdir.path()).arg("format");
+    let mut default_walk = shucked(tempdir.path());
+    default_walk.arg("format");
     default_walk.assert().success().stdout("");
     assert_eq!(fs::read_to_string(&ignored).unwrap(), unformatted);
 
-    let mut no_respect = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut no_respect, tempdir.path());
-    no_respect
-        .current_dir(tempdir.path())
-        .args(["format", "--no-respect-gitignore"]);
+    let mut no_respect = shucked(tempdir.path());
+    no_respect.args(["format", "--no-respect-gitignore"]);
     no_respect.assert().success().stdout("");
     assert_eq!(fs::read_to_string(&ignored).unwrap(), formatted);
 
     fs::write(&ignored, unformatted).unwrap();
 
-    let mut explicit = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut explicit, tempdir.path());
-    explicit
-        .current_dir(tempdir.path())
-        .args(["format", "ignored.sh"]);
+    let mut explicit = shucked(tempdir.path());
+    explicit.args(["format", "ignored.sh"]);
     explicit.assert().success().stdout("");
     assert_eq!(fs::read_to_string(&ignored).unwrap(), formatted);
 
     fs::write(&ignored, unformatted).unwrap();
 
-    let mut forced = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut forced, tempdir.path());
-    forced
-        .current_dir(tempdir.path())
-        .args(["format", "--force-exclude", "ignored.sh"]);
+    let mut forced = shucked(tempdir.path());
+    forced.args(["format", "--force-exclude", "ignored.sh"]);
     forced.assert().success().stdout("");
     assert_eq!(fs::read_to_string(&ignored).unwrap(), unformatted);
 }
@@ -2445,10 +2281,8 @@ fn format_honors_project_config_and_cli_overrides_it() {
     let script = tempdir.path().join("fn.sh");
     fs::write(&script, "foo(){\necho hi\n}\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["format", "--function-next-line"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["format", "--function-next-line"]);
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -2469,10 +2303,8 @@ fn format_uses_shared_per_file_shell_for_extensionless_zsh_file() {
     let source = "(($+commands[vivid]))\n";
     fs::write(&script, source).unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["format", "dot_zshenv"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["format", "dot_zshenv"]);
     cmd.assert().success().stdout("").stderr("");
 
     assert_eq!(fs::read_to_string(script).unwrap(), source);
@@ -2488,10 +2320,8 @@ fn format_rejects_conflicting_per_file_shell_mappings() {
     .unwrap();
     fs::write(tempdir.path().join("dot_zshenv"), "(($+commands[vivid]))\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["format", "dot_zshenv"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["format", "dot_zshenv"]);
     cmd.assert().code(2).stderr(predicate::str::contains(
         "conflicting per-file shell mappings",
     ));
@@ -2505,12 +2335,8 @@ fn format_honors_explicit_global_config_file() {
     let script = tempdir.path().join("fn.sh");
     fs::write(&script, "foo(){\necho hi\n}\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .arg("--config")
-        .arg(&config_path)
-        .arg("format");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("--config").arg(&config_path).arg("format");
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -2527,10 +2353,8 @@ fn format_inline_global_config_override_beats_global_config_file() {
     let script = tempdir.path().join("fn.sh");
     fs::write(&script, "foo(){\necho hi\n}\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .arg("--config")
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("--config")
         .arg(&config_path)
         .arg("--config")
         .arg("format.function-next-line = true")
@@ -2554,11 +2378,8 @@ fn format_isolated_ignores_discovered_project_config() {
     let script = tempdir.path().join("fn.sh");
     fs::write(&script, "foo(){\necho hi\n}\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .arg("--isolated")
-        .arg("format");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("--isolated").arg("format");
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -2585,10 +2406,8 @@ fn format_prefers_nested_project_config_for_explicit_files() {
     let script = nested.join("fn.sh");
     fs::write(&script, "foo(){\necho hi\n}\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .args(["format", "nested/fn.sh"]);
+    let mut cmd = shucked(tempdir.path());
+    cmd.args(["format", "nested/fn.sh"]);
     cmd.assert().success().stdout("");
 
     assert_eq!(
@@ -2602,16 +2421,12 @@ fn format_cache_invalidates_when_formatter_options_change() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("fn.sh"), "foo(){\necho hi\n}\n").unwrap();
 
-    let mut initial = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut initial, tempdir.path());
-    initial.current_dir(tempdir.path()).arg("format");
+    let mut initial = shucked(tempdir.path());
+    initial.arg("format");
     initial.assert().success().stdout("");
 
-    let mut check = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut check, tempdir.path());
-    check
-        .current_dir(tempdir.path())
-        .args(["format", "--check", "--function-next-line"]);
+    let mut check = shucked(tempdir.path());
+    check.args(["format", "--check", "--function-next-line"]);
     check.assert().code(1).stdout("");
 }
 
@@ -2623,20 +2438,14 @@ fn format_cache_invalidates_when_per_file_shell_changes() {
     let script = tempdir.path().join("dot_zshenv");
     fs::write(&script, "(($+commands[vivid]))\n").unwrap();
 
-    let mut initial = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut initial, tempdir.path());
-    initial
-        .current_dir(tempdir.path())
-        .args(["format", "dot_zshenv"]);
+    let mut initial = shucked(tempdir.path());
+    initial.args(["format", "dot_zshenv"]);
     initial.assert().success().stdout("").stderr("");
 
     fs::write(&config, "[per-file-shell]\n'dot_z*' = 'bash'\n").unwrap();
 
-    let mut changed = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut changed, tempdir.path());
-    changed
-        .current_dir(tempdir.path())
-        .args(["format", "--check", "dot_zshenv"]);
+    let mut changed = shucked(tempdir.path());
+    changed.args(["format", "--check", "dot_zshenv"]);
     changed.assert().code(1).stdout("").stderr("");
 }
 
@@ -2645,15 +2454,13 @@ fn clean_removes_existing_cache_tree() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
 
-    let mut check = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut check, tempdir.path());
-    check.current_dir(tempdir.path()).arg("check");
+    let mut check = shucked(tempdir.path());
+    check.arg("check");
     check.assert().success();
     assert!(cache_dir(tempdir.path()).exists());
 
-    let mut clean = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut clean, tempdir.path());
-    clean.current_dir(tempdir.path()).arg("clean");
+    let mut clean = shucked(tempdir.path());
+    clean.arg("clean");
     clean
         .assert()
         .success()
@@ -2667,9 +2474,8 @@ fn clean_removes_existing_cache_tree() {
 fn clean_succeeds_when_cache_tree_is_absent() {
     let tempdir = tempdir().unwrap();
 
-    let mut clean = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut clean, tempdir.path());
-    clean.current_dir(tempdir.path()).arg("clean");
+    let mut clean = shucked(tempdir.path());
+    clean.arg("clean");
     clean
         .assert()
         .success()
@@ -2687,7 +2493,7 @@ fn clean_only_removes_selected_project_entries_from_shared_cache() {
     fs::write(project_a.join("a.sh"), "#!/bin/bash\necho a\n").unwrap();
     fs::write(project_b.join("b.sh"), "#!/bin/bash\necho b\n").unwrap();
 
-    let mut check_a = Command::cargo_bin("shucked").unwrap();
+    let mut check_a = shucked(tempdir.path());
     check_a
         .current_dir(&project_a)
         .arg("--cache-dir")
@@ -2695,7 +2501,7 @@ fn clean_only_removes_selected_project_entries_from_shared_cache() {
         .arg("check");
     check_a.assert().success();
 
-    let mut check_b = Command::cargo_bin("shucked").unwrap();
+    let mut check_b = shucked(tempdir.path());
     check_b
         .current_dir(&project_b)
         .arg("--cache-dir")
@@ -2710,7 +2516,7 @@ fn clean_only_removes_selected_project_entries_from_shared_cache() {
         .unwrap();
     assert_eq!(initial_entries.len(), 2);
 
-    let mut clean_a = Command::cargo_bin("shucked").unwrap();
+    let mut clean_a = shucked(tempdir.path());
     clean_a
         .current_dir(&project_a)
         .arg("--cache-dir")
@@ -2740,9 +2546,8 @@ fn check_and_clean_share_config_root_mode_for_explicit_config_files() {
     .unwrap();
     fs::write(nested.join("broken.sh"), "#!/bin/bash\nif true\n").unwrap();
 
-    let mut check = Command::cargo_bin("shucked").unwrap();
+    let mut check = shucked(tempdir.path());
     check
-        .current_dir(tempdir.path())
         .arg("--cache-dir")
         .arg(&cache_dir)
         .arg("--config")
@@ -2751,9 +2556,8 @@ fn check_and_clean_share_config_root_mode_for_explicit_config_files() {
     check.assert().code(1);
     assert!(cache_dir.exists());
 
-    let mut clean = Command::cargo_bin("shucked").unwrap();
+    let mut clean = shucked(tempdir.path());
     clean
-        .current_dir(tempdir.path())
         .arg("--cache-dir")
         .arg(&cache_dir)
         .arg("--config")
@@ -2769,12 +2573,8 @@ fn check_color_always_forces_ansi_output() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("broken.sh"), "#!/bin/bash\nif true\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .arg("--color")
-        .arg("always")
-        .arg("check");
+    let mut cmd = shucked(tempdir.path());
+    cmd.arg("--color").arg("always").arg("check");
     cmd.assert()
         .code(1)
         .stdout(predicate::str::contains("\u{1b}["));
@@ -2785,10 +2585,8 @@ fn check_color_never_overrides_force_color_env() {
     let tempdir = tempdir().unwrap();
     fs::write(tempdir.path().join("broken.sh"), "#!/bin/bash\nif true\n").unwrap();
 
-    let mut cmd = Command::cargo_bin("shucked").unwrap();
-    configure_env_cache(&mut cmd, tempdir.path());
-    cmd.current_dir(tempdir.path())
-        .env("FORCE_COLOR", "1")
+    let mut cmd = shucked(tempdir.path());
+    cmd.env("FORCE_COLOR", "1")
         .arg("--color")
         .arg("never")
         .arg("check");

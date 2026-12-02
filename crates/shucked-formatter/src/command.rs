@@ -10,10 +10,11 @@ use crate::raw_syntax::{
 use crate::source::SourceView;
 use crate::word::{render_arithmetic_expr_to_buf, render_word_syntax_to_buf};
 use shucked_ast::{
-    AnonymousFunctionCommand, ArithmeticExprNode, ArrayElem, Assignment, AssignmentValue,
-    BackgroundOperator, BinaryCommand, BinaryOp, BuiltinCommand, CaseItem, CaseTerminator, Command,
-    CompoundCommand, DeclClause, DeclOperand, FunctionDef, IfCommand, IfSyntax, SimpleCommand,
-    SourceText, Span, Stmt, StmtSeq, StmtTerminator, Subscript, VarRef, Word, WordPart,
+    AnonymousFunctionCommand, ArithmeticExprNode, ArrayElem, ArrayExpr, Assignment,
+    AssignmentValue, BackgroundOperator, BinaryCommand, BinaryOp, BraceGroupCommand,
+    BuiltinCommand, CaseItem, CaseTerminator, Command, CompoundCommand, DeclClause, DeclOperand,
+    FunctionDef, IfCommand, IfSyntax, SimpleCommand, SourceText, Span, Stmt, StmtSeq,
+    StmtTerminator, Subscript, SubshellCommand, VarRef, Word, WordPart, WordPartNode,
 };
 use shucked_indexer::CloseDelimiterKind;
 

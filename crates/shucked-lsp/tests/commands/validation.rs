@@ -56,6 +56,7 @@ fn site(
                 ),
                 alias_eligible: true,
                 injected: false,
+                single_field: true,
             }
         })
         .collect();
