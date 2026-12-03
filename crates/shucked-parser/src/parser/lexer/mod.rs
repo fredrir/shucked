@@ -574,6 +574,8 @@ pub(crate) struct HeredocRead {
     pub content_span: Span,
     /// Whether a terminator line ended the body before the input ran out.
     pub terminated: bool,
+    /// Blanks after the delimiter when only the lenient match accepted the terminator line.
+    pub closer_trailing_blanks: Option<Span>,
 }
 
 /// Maximum nesting depth for command substitution in the lexer.

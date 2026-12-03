@@ -172,7 +172,7 @@ impl<'a> Parser<'a> {
                 let Some(target) = self.maybe_expect_word(strict)? else {
                     return Ok(true);
                 };
-                let span = Self::redirect_span(token_span, &target);
+                let span = self.redirect_span(token_span, &target);
                 (target, span)
             }
         };

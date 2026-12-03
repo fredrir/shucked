@@ -33,8 +33,9 @@ use crate::command::{
     multiline_compound_assignment_command_substitution_body_prefix,
     multiline_compound_assignment_layout, multiline_compound_assignment_lines,
     render_assignment_head_to_buf, render_assignment_to_buf, render_background_operator,
-    render_subscript_to_buf, render_var_ref_to_buf, simple_command_uses_synthetic_words,
-    slice_span, stmt_span, stmt_start_after_operator, stmt_verbatim_span_with_source_map,
+    render_subscript_to_buf, render_var_ref_to_buf, sequence_shares_alias_expansion,
+    simple_command_uses_synthetic_words, slice_span, stmt_owns_alias_expansion, stmt_span,
+    stmt_start_after_operator, stmt_verbatim_span_with_source_map,
     trim_unescaped_trailing_whitespace,
 };
 use crate::comments::{BranchPrefixComment, SourceComment, SourceMap};

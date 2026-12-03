@@ -99,8 +99,9 @@ pub(crate) fn should_render_verbatim_with_heredoc(
     options: &crate::options::ResolvedShellFormatOptions,
     contains_heredoc: bool,
 ) -> bool {
-    (!options.simplify()
-        && matches!(&stmt.command, Command::Simple(command) if simple_command_uses_synthetic_words(command, source_map.source())))
+    stmt_owns_alias_expansion(stmt, source_map.alias_expansions())
+        || (!options.simplify()
+            && matches!(&stmt.command, Command::Simple(command) if simple_command_uses_synthetic_words(command, source_map.source())))
         || (options.keep_padding() && stmt_has_alignment_sensitive_padding(stmt, source_map))
         || (contains_heredoc
             && !matches!(stmt.command, Command::Binary(_))
@@ -110,6 +111,104 @@ pub(crate) fn should_render_verbatim_with_heredoc(
                 stmt.command,
                 Command::Compound(CompoundCommand::Conditional(_))
             ))
+}
+
+/// Alias text has no source to format, so a statement whose own syntax it supplies keeps its source.
+pub(crate) fn stmt_owns_alias_expansion(stmt: &Stmt, aliases: &[Span]) -> bool {
+    let span = stmt.span;
+    aliases
+        .iter()
+        .filter(|alias| span.contains_span(**alias))
+        .any(|alias| {
+            let within =
+                |offset: usize| alias.start.offset() <= offset && offset <= alias.end.offset();
+            within(span.start.offset())
+                || within(span.end.offset())
+                || !child_stmt_explains_alias(&stmt.command, *alias)
+        })
+}
+
+/// Whether `alias` lies in a child statement, so the child and not the parent renders it.
+fn child_stmt_explains_alias(command: &Command, alias: Span) -> bool {
+    // A child made only of alias text may also have supplied keywords of its parent.
+    let only_braces_around = matches!(
+        command,
+        Command::Compound(CompoundCommand::BraceGroup(_) | CompoundCommand::Subshell(_))
+    );
+    let mut explained = false;
+    for_each_child_stmt(command, &mut |child: &Stmt| {
+        explained |= child.span.contains_span(alias)
+            && (only_braces_around || !alias.contains_span(child.span));
+    });
+    explained
+}
+
+fn for_each_child_stmt(command: &Command, visit: &mut dyn FnMut(&Stmt)) {
+    let mut sequence = |stmts: &StmtSeq| stmts.iter().for_each(&mut *visit);
+    match command {
+        Command::Simple(_) | Command::Builtin(_) | Command::Decl(_) => {}
+        Command::Binary(command) => {
+            visit(&command.left);
+            visit(&command.right);
+        }
+        Command::Function(function) => visit(&function.body),
+        Command::AnonymousFunction(function) => visit(&function.body),
+        Command::Compound(compound) => match compound {
+            CompoundCommand::If(command) => {
+                sequence(&command.condition);
+                sequence(&command.then_branch);
+                for (condition, body) in &command.elif_branches {
+                    sequence(condition);
+                    sequence(body);
+                }
+                if let Some(body) = &command.else_branch {
+                    sequence(body);
+                }
+            }
+            CompoundCommand::For(command) => sequence(&command.body),
+            CompoundCommand::Repeat(command) => sequence(&command.body),
+            CompoundCommand::Foreach(command) => sequence(&command.body),
+            CompoundCommand::ArithmeticFor(command) => sequence(&command.body),
+            CompoundCommand::While(command) => {
+                sequence(&command.condition);
+                sequence(&command.body);
+            }
+            CompoundCommand::Until(command) => {
+                sequence(&command.condition);
+                sequence(&command.body);
+            }
+            CompoundCommand::Case(command) => {
+                for item in &command.cases {
+                    sequence(&item.body);
+                }
+            }
+            CompoundCommand::Select(command) => sequence(&command.body),
+            CompoundCommand::Subshell(command) => sequence(&command.body),
+            CompoundCommand::BraceGroup(command) => sequence(&command.body),
+            CompoundCommand::Always(command) => {
+                sequence(&command.body);
+                sequence(&command.always_body);
+            }
+            CompoundCommand::Time(command) => {
+                if let Some(inner) = &command.command {
+                    visit(inner);
+                }
+            }
+            CompoundCommand::Coproc(command) => visit(&command.body),
+            CompoundCommand::Arithmetic(_) | CompoundCommand::Conditional(_) => {}
+        },
+    }
+}
+
+/// Whether two statements of the sequence came from one alias invocation, so neither renders alone.
+pub(crate) fn sequence_shares_alias_expansion(statements: &StmtSeq, aliases: &[Span]) -> bool {
+    aliases.iter().any(|alias| {
+        statements
+            .iter()
+            .filter(|stmt| stmt.span.contains_span(*alias))
+            .nth(1)
+            .is_some()
+    })
 }
 
 pub(crate) fn stmt_attachment_span_with_heredoc<F>(

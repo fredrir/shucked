@@ -78,7 +78,7 @@ impl<'a> Parser<'a> {
         Ok(CompoundCommand::Coproc(Box::new(CoprocCommand {
             name,
             name_span,
-            span: start_span.merge(body.span),
+            span: self.hull(start_span, body.span),
             body: Box::new(body),
         })))
     }
@@ -212,7 +212,7 @@ impl<'a> Parser<'a> {
                 CompoundCommand::Always(Box::new(AlwaysCommand {
                     body,
                     always_body,
-                    span: left_brace_span.merge(always_right_brace_span),
+                    span: self.hull(left_brace_span, always_right_brace_span),
                 })),
                 always_right_brace_span,
             )
@@ -220,7 +220,7 @@ impl<'a> Parser<'a> {
             (
                 CompoundCommand::BraceGroup(BraceGroupCommand {
                     body,
-                    span: left_brace_span.merge(right_brace_span),
+                    span: self.hull(left_brace_span, right_brace_span),
                 }),
                 right_brace_span,
             )
@@ -500,7 +500,7 @@ impl<'a> Parser<'a> {
             let right = self
                 .parse_pipeline()?
                 .ok_or_else(|| self.error("expected command"))?;
-            stmt = Self::binary_stmt(stmt, op, operator_span, right);
+            stmt = self.binary_stmt(stmt, op, operator_span, right);
         }
     }
 

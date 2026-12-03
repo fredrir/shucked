@@ -725,6 +725,7 @@ impl<'a> PatternParser<'a> {
 
     fn source_matches(&self, span: Span, text: &str) -> bool {
         span.start.offset() <= span.end.offset()
+            && !is_alias_position(span.start)
             && span.end.offset() <= self.input.len()
             && span.slice(self.input) == text
     }

@@ -178,7 +178,7 @@ pub(crate) struct SourceFactStore<'a> {
     pub(in crate::facts) heredoc_trailing_blank_closer_facts: Vec<(Span, Span)>,
     pub(in crate::facts) indented_heredoc_close_facts: OnceLock<Vec<(Span, Span)>>,
     pub(in crate::facts) echo_here_doc_spans: Vec<Span>,
-    pub(in crate::facts) spaced_tabstrip_close_spans: Vec<Span>,
+    pub(in crate::facts) spaced_tabstrip_close_spans: Vec<(Span, Box<[Span]>)>,
 }
 
 pub(crate) struct CompatFactStore {
@@ -1299,7 +1299,8 @@ impl<'facts, 'a> SourceFacts<'facts, 'a> {
         &self.facts.source_facts.echo_here_doc_spans
     }
 
-    pub(crate) fn spaced_tabstrip_close_spans(self) -> &'facts [Span] {
+    /// `<<-` body lines that read as the closer without their blanks, with the blanks to delete.
+    pub(crate) fn spaced_tabstrip_close_spans(self) -> &'facts [(Span, Box<[Span]>)] {
         &self.facts.source_facts.spaced_tabstrip_close_spans
     }
 }

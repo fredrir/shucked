@@ -40,24 +40,16 @@ pub(crate) fn build_heredoc_fact_summary(
                     .heredoc_missing_end_facts
                     .push((redirect.span, heredoc.body.span.end.offset()));
             }
+            if let Some(blanks) = heredoc.closer_trailing_blanks {
+                summary.heredoc_end_space_spans.push(Span::at(blanks.start));
+                summary
+                    .heredoc_trailing_blank_closer_facts
+                    .push((redirect.span, blanks));
+            }
 
             let delimiter = heredoc.delimiter.cooked.as_str();
             if delimiter.is_empty() {
                 continue;
-            }
-
-            if let Some(span) = heredoc_end_space_span(
-                heredoc.body.span,
-                delimiter,
-                heredoc.delimiter.strip_tabs,
-                locator,
-            ) {
-                summary.heredoc_end_space_spans.push(span);
-                if let Some(blanks) = trailing_blank_span(span, locator) {
-                    summary
-                        .heredoc_trailing_blank_closer_facts
-                        .push((redirect.span, blanks));
-                }
             }
 
             if redirect.kind == RedirectKind::HereDocStrip {
@@ -181,44 +173,11 @@ pub(crate) fn has_misquoted_heredoc_close(
         .any(|candidate_line| is_quoted_delimiter_variant(candidate_line, delimiter))
 }
 
-fn trailing_blank_span(start: Span, locator: Locator<'_>) -> Option<Span> {
-    let start_offset = start.start.offset();
-    let blanks_len = locator
-        .source()
-        .get(start_offset..)?
-        .bytes()
-        .take_while(|byte| matches!(byte, b' ' | b'\t'))
-        .count();
-    let end = locator.position_at_offset(start_offset + blanks_len)?;
-    Some(Span::from_positions(start.start, end))
-}
-
-pub(crate) fn heredoc_end_space_span(
-    body_span: Span,
-    delimiter: &str,
-    strip_tabs: bool,
-    locator: Locator<'_>,
-) -> Option<Span> {
-    let source = locator.source();
-    let line_start_offset = body_span.end.offset();
-    let remainder = source.get(line_start_offset..)?;
-    let raw_line = remainder.split_inclusive('\n').next().unwrap_or(remainder);
-    let (candidate_line, tab_prefix_len) = normalized_heredoc_line(raw_line, strip_tabs);
-    let trailing = candidate_line.strip_prefix(delimiter)?;
-    if trailing.is_empty() || !trailing.chars().all(|ch| matches!(ch, ' ' | '\t')) {
-        return None;
-    }
-
-    let trailing_start_offset = line_start_offset + tab_prefix_len + delimiter.len();
-    let start = locator.position_at_offset(trailing_start_offset)?;
-    Some(Span::from_positions(start, start))
-}
-
 pub(crate) fn spaced_tabstrip_close_spans(
     body_span: Span,
     delimiter: &str,
     locator: Locator<'_>,
-) -> Vec<Span> {
+) -> Vec<(Span, Box<[Span]>)> {
     let source = locator.source();
     let mut spans = Vec::new();
     let mut line_start_offset = body_span.start.offset();
@@ -227,12 +186,33 @@ pub(crate) fn spaced_tabstrip_close_spans(
         if is_spaced_tabstrip_close_line(line_without_newline, delimiter)
             && let Some(position) = locator.position_at_offset(line_start_offset)
         {
-            spans.push(Span::from_positions(position, position));
+            let blanks = tabstrip_closer_blanks(line_without_newline, delimiter)
+                .filter_map(|(start, end)| {
+                    let start = locator.position_at_offset(line_start_offset + start)?;
+                    let end = locator.position_at_offset(line_start_offset + end)?;
+                    Some(Span::from_positions(start, end))
+                })
+                .collect();
+            spans.push((Span::from_positions(position, position), blanks));
         }
         line_start_offset += raw_line.len();
     }
 
     spans
+}
+
+/// Byte ranges to delete so a `<<-` closer line keeps only leading tabs and the delimiter.
+fn tabstrip_closer_blanks<'a>(
+    line: &'a str,
+    delimiter: &'a str,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let leading_spaces = line[..indent_len]
+        .match_indices(' ')
+        .map(|(start, _)| (start, start + 1));
+    let trailing_start = indent_len + delimiter.len();
+    let trailing = (trailing_start < line.len()).then_some((trailing_start, line.len()));
+    leading_spaces.chain(trailing)
 }
 
 fn indented_heredoc_close_facts(

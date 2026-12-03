@@ -187,7 +187,7 @@ impl<'a> Parser<'a> {
 
             if let Some(binary_op) = op {
                 if let Some(right) = self.parse_pipeline()? {
-                    current = Self::binary_stmt(current, binary_op, operator_span, right);
+                    current = self.binary_stmt(current, binary_op, operator_span, right);
                 } else {
                     break;
                 }
@@ -249,7 +249,7 @@ impl<'a> Parser<'a> {
                     arithmetic_args: Vec::new(),
                     span: start_span,
                 });
-                let mut stmt = Self::lower_non_sequence_command_to_stmt(empty);
+                let mut stmt = self.lower_non_sequence_command_to_stmt(empty);
                 stmt.negated = true;
                 stmt.span = start_span;
                 return Ok(Some(stmt));
@@ -260,7 +260,7 @@ impl<'a> Parser<'a> {
         }
 
         let mut stmt = match self.parse_command()? {
-            Some(cmd) => Self::lower_non_sequence_command_to_stmt(cmd),
+            Some(cmd) => self.lower_non_sequence_command_to_stmt(cmd),
             None => {
                 if negated {
                     return Err(self.error("expected command after !"));
@@ -284,8 +284,8 @@ impl<'a> Parser<'a> {
                 return Err(self.error("expected command after |"));
             }
             if let Some(cmd) = self.parse_command()? {
-                let right = Self::lower_non_sequence_command_to_stmt(cmd);
-                stmt = Self::binary_stmt(stmt, op, operator_span, right);
+                let right = self.lower_non_sequence_command_to_stmt(cmd);
+                stmt = self.binary_stmt(stmt, op, operator_span, right);
             } else {
                 return Err(self.error("expected command after |"));
             }
@@ -293,7 +293,7 @@ impl<'a> Parser<'a> {
 
         if negated {
             stmt.negated = true;
-            stmt.span = start_span.merge(stmt.span);
+            stmt.span = self.hull(start_span, stmt.span);
         }
         Ok(Some(stmt))
     }
@@ -609,7 +609,7 @@ impl<'a> Parser<'a> {
 
         // Check for subshell
         if self.at(TokenKind::LeftParen) {
-            return self.parse_compound_with_redirects(|s| s.parse_subshell());
+            return self.parse_compound_with_redirects(|s| s.parse_left_paren_command());
         }
 
         // Check for brace group

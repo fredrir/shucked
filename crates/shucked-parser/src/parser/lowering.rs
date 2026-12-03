@@ -22,10 +22,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn span_with_redirects(span: Span, redirects: &[Redirect]) -> Span {
+    pub(super) fn span_with_redirects(&self, span: Span, redirects: &[Redirect]) -> Span {
         redirects
             .iter()
-            .fold(span, |span, redirect| span.merge(redirect.span))
+            .fold(span, |span, redirect| self.hull(span, redirect.span))
     }
 
     pub(super) fn stmt_seq_with_span(span: Span, stmts: Vec<Stmt>) -> StmtSeq {
@@ -37,8 +37,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn binary_stmt(left: Stmt, op: BinaryOp, op_span: Span, right: Stmt) -> Stmt {
-        let span = left.span.merge(right.span);
+    pub(super) fn binary_stmt(&self, left: Stmt, op: BinaryOp, op_span: Span, right: Stmt) -> Stmt {
+        let span = self.hull(left.span, right.span);
         Stmt {
             leading_comments: Vec::new(),
             interior_comments: Vec::new(),
@@ -121,7 +121,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn lower_non_sequence_command_to_stmt(command: Command) -> Stmt {
+    pub(super) fn lower_non_sequence_command_to_stmt(&self, command: Command) -> Stmt {
         match command {
             Command::Simple(command) => Stmt {
                 leading_comments: Vec::new(),
@@ -175,7 +175,7 @@ impl<'a> Parser<'a> {
                 }
             }
             Command::Compound(compound, redirects) => {
-                let span = Self::span_with_redirects(Self::compound_span(&compound), &redirects);
+                let span = self.span_with_redirects(Self::compound_span(&compound), &redirects);
                 Stmt {
                     leading_comments: Vec::new(),
                     interior_comments: Vec::new(),
@@ -202,7 +202,7 @@ impl<'a> Parser<'a> {
             Command::AnonymousFunction(function, redirects) => Stmt {
                 leading_comments: Vec::new(),
                 interior_comments: Vec::new(),
-                span: Self::span_with_redirects(function.span, &redirects),
+                span: self.span_with_redirects(function.span, &redirects),
                 command: AstCommand::AnonymousFunction(function),
                 negated: false,
                 redirects: redirects.into_boxed_slice(),

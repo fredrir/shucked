@@ -505,6 +505,58 @@ fn test_unbalanced_parens_and_braces_in_parameter_operands_follow_each_shell() {
         })
     ));
 
+    // bash -n accepts this quoted form; at run time bash ends the substitution at the
+    // first `)` of `))`, so the tree follows the text and keeps `${x:-1)}` whole.
+    let source = "echo \"$(( ${x:-1)} ))\"\n";
+    for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+        let output = Parser::with_dialect(source, dialect).parse().unwrap();
+        let command = expect_simple(&output.file.body[0]);
+        let WordPart::DoubleQuoted { parts, .. } = &command.args[0].parts[0].kind else {
+            panic!("expected double-quoted word");
+        };
+        let [part] = parts.as_slice() else {
+            panic!("expected one part in {dialect:?}, got {parts:?}");
+        };
+        assert_eq!(part.span.slice(source), "$(( ${x:-1)} ))", "{dialect:?}");
+        let WordPart::ArithmeticExpansion {
+            expression,
+            expression_ast: Some(expression_ast),
+            ..
+        } = &part.kind
+        else {
+            panic!("expected arithmetic expansion in {dialect:?}");
+        };
+        assert_eq!(expression.slice(source), " ${x:-1)} ", "{dialect:?}");
+        let ArithmeticExpr::ShellWord(word) = &expression_ast.kind else {
+            panic!("expected shell word operand in {dialect:?}");
+        };
+        let (_, operator, operand) = expect_parameter_operation_part(&word.parts[0].kind);
+        assert!(matches!(operator, ParameterOp::UseDefault));
+        assert_eq!(operand.unwrap().slice(source), "1)", "{dialect:?}");
+    }
+
+    // zsh reads a `${...}` in `((...))` whole; bash counts its parens and runs subshells.
+    for source in ["(( ${x:-1)} ))\n", "(( ${x:-(1} ))\n"] {
+        let zsh = Parser::with_dialect(source, ShellDialect::Zsh)
+            .parse()
+            .unwrap();
+        let (AstCompoundCommand::Arithmetic(command), _) = expect_compound(&zsh.file.body[0])
+        else {
+            panic!("expected zsh arithmetic command for {source:?}");
+        };
+        assert_eq!(command.span.slice(source), source.trim_end());
+        assert!(command.expr_ast.is_some(), "{source:?}");
+
+        let bash = Parser::new(source).parse().unwrap();
+        assert!(
+            matches!(
+                expect_compound(&bash.file.body[0]).0,
+                AstCompoundCommand::Subshell(_)
+            ),
+            "{source:?}"
+        );
+    }
+
     let source = "echo ${x:-{a}b} \"${x:-{a}b}\"\n";
     for (dialect, unquoted) in [
         (ShellDialect::Bash, ["${x:-{a}", "b}"].as_slice()),

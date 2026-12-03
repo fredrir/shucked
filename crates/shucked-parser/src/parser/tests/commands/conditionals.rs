@@ -592,24 +592,86 @@ fn test_parse_zsh_conditional_pattern_with_numeric_range_prefix_and_and_rhs() {
 }
 
 #[test]
+fn test_conditional_numeric_range_operands_are_zsh_only() {
+    for (input, offending) in [
+        ("[[ x = <-> ]]\n", "<"),
+        ("[[ x == <1-5> ]]\n", "<"),
+        ("[[ x != <-># ]]\n", "<"),
+        ("[[ x =~ <-> ]]\n", "<"),
+        ("[[ x = a<->b ]]\n", "<"),
+        ("[[ <-> = x ]]\n", "<"),
+        ("[[ <1-5> ]]\n", "<"),
+        ("[[ a<-> = x ]]\n", ">"),
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        if let (AstCompoundCommand::Conditional(command), _) = expect_compound(&script.body[0])
+            && let ConditionalExpr::Binary(binary) = &command.expression
+            && let ConditionalExpr::Pattern(pattern) = binary.right.as_ref()
+            && pattern.span.slice(input).contains('<')
+        {
+            assert!(pattern_has_zsh_qualified_glob(pattern), "{input:?}");
+        }
+
+        assert!(
+            Parser::with_dialect(input, ShellDialect::Posix)
+                .parse()
+                .is_err()
+        );
+        for dialect in [ShellDialect::Bash, ShellDialect::Mksh] {
+            let result = Parser::with_dialect(input, dialect).parse();
+            assert!(result.is_err(), "{dialect:?} {input:?}");
+            assert_eq!(
+                result.diagnostics[0].span.start.offset(),
+                input.find(offending).unwrap(),
+                "{dialect:?} {input:?}"
+            );
+        }
+    }
+
+    for input in [
+        "[[ x = a<b ]]\n",
+        "[[ x = [<] ]]\n",
+        "[[ x == << ]]\n",
+        "[[ x = > ]]\n",
+        "[[ x = <->> ]]\n",
+        "[[ a<b = c ]]\n",
+    ] {
+        for dialect in [ShellDialect::Bash, ShellDialect::Mksh, ShellDialect::Zsh] {
+            assert!(
+                Parser::with_dialect(input, dialect).parse().is_err(),
+                "{dialect:?} {input:?}"
+            );
+        }
+    }
+
+    for input in [
+        "[[ a<b ]]\n",
+        "[[ x = <(echo) ]]\n",
+        "[[ x = >(cat) ]]\n",
+        "[[ x = a<(echo) ]]\n",
+        "[[ x = a\\<b ]]\n",
+        "[[ x = ${y/</z} ]]\n",
+        "[[ x = @(<->) ]]\n",
+    ] {
+        for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+            Parser::with_dialect(input, dialect).parse().unwrap();
+        }
+    }
+}
+
+#[test]
 fn test_zsh_conditional_numeric_range_requires_hyphen() {
+    // Without a hyphen `<` is an operator, which zsh rejects in an operand.
     let literal_input = "[[ $jobspec == jobspec:<123> ]]\n";
-    let literal_script = Parser::with_dialect(literal_input, ShellDialect::Zsh)
-        .parse()
-        .unwrap()
-        .file;
-    let (literal_compound, _) = expect_compound(&literal_script.body[0]);
-    let AstCompoundCommand::Conditional(literal_command) = literal_compound else {
-        panic!("expected conditional compound command");
-    };
-    let ConditionalExpr::Binary(literal_binary) = &literal_command.expression else {
-        panic!("expected binary conditional");
-    };
-    let ConditionalExpr::Pattern(literal_pattern) = literal_binary.right.as_ref() else {
-        panic!("expected pattern rhs");
-    };
-    assert_eq!(literal_pattern.render(literal_input), "jobspec:<123>");
-    assert!(!pattern_has_zsh_qualified_glob(literal_pattern));
+    let literal_result = Parser::with_dialect(literal_input, ShellDialect::Zsh).parse();
+    assert!(literal_result.is_err());
+    assert_eq!(
+        literal_result.diagnostics[0].span.start.offset(),
+        literal_input.find('<').unwrap()
+    );
 
     let range_input = "[[ $jobspec == jobspec:<1-9> ]]\n";
     let range_script = Parser::with_dialect(range_input, ShellDialect::Zsh)
@@ -1255,4 +1317,25 @@ fn test_conditional_operand_parens_follow_each_shell() {
             .parse()
             .is_err()
     );
+}
+
+#[test]
+fn test_conditional_operand_rejections_point_at_the_offending_char() {
+    for (input, dialect, offending) in [
+        ("[[ x == (a|b) ]]\n", ShellDialect::Bash, "("),
+        ("[[ ab = (a|b) ]]\n", ShellDialect::Bash, "("),
+        ("[[ x = a(b) ]]\n", ShellDialect::Bash, "("),
+        ("[[ x == ( ]]\n", ShellDialect::Bash, "("),
+        ("[[ -n (a) ]]\n", ShellDialect::Zsh, "("),
+        ("[[ a = b} ]]\n", ShellDialect::Zsh, "}"),
+    ] {
+        let result = Parser::with_dialect(input, dialect).parse();
+        let diagnostic = result.diagnostics.first().expect("expected a diagnostic");
+        assert_eq!(diagnostic.span.slice(input), offending, "{input:?}");
+        assert_eq!(
+            diagnostic.span.start.offset(),
+            input.find(offending).unwrap(),
+            "{input:?}"
+        );
+    }
 }

@@ -177,6 +177,23 @@ echo after
     }
 
     #[test]
+    fn reports_blank_line_with_spaces_after_empty_delimiter_heredoc() {
+        let source = "#!/bin/bash\ncat <<''\nline\n  \necho after\n";
+        let result = test_snippet_with_fix(
+            source,
+            &LinterSettings::for_rule(Rule::HeredocMissingEnd),
+            Applicability::Unsafe,
+        );
+
+        assert_eq!(result.fixes_applied, 1);
+        assert_eq!(
+            result.fixed_source,
+            "#!/bin/bash\ncat <<''\nline\n\necho after\n"
+        );
+        assert!(result.fixed_diagnostics.is_empty());
+    }
+
+    #[test]
     fn applies_unsafe_fix_by_trimming_blanks_after_the_closer() {
         let source = "#!/bin/sh\ncat <<MARK\nline\nMARK  \necho after\n";
         let result = test_snippet_with_fix(

@@ -42,7 +42,7 @@ pub(crate) struct HeredocFactSummary {
     pub(crate) heredoc_end_space_spans: Vec<Span>,
     pub(crate) heredoc_trailing_blank_closer_facts: Vec<(Span, Span)>,
     pub(crate) echo_here_doc_spans: Vec<Span>,
-    pub(crate) spaced_tabstrip_close_spans: Vec<Span>,
+    pub(crate) spaced_tabstrip_close_spans: Vec<(Span, Box<[Span]>)>,
 }
 
 #[cfg_attr(shuck_profiling, inline(never))]

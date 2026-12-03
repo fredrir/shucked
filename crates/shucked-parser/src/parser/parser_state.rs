@@ -11,8 +11,8 @@ use shucked_ast::{
 };
 
 use super::{
-    Keyword, LexedToken, Lexer, ShellDialect, ShellProfile, SyntaxFacts, ZshOptionTimeline,
-    lexer::HeredocRead,
+    AliasSite, Keyword, LexedToken, Lexer, ShellDialect, ShellProfile, SyntaxFacts,
+    ZshOptionTimeline, lexer::HeredocRead,
 };
 
 #[cfg(feature = "benchmarking")]
@@ -113,6 +113,10 @@ pub struct Parser<'a> {
     pub(super) lexer: Lexer<'a>,
     pub(super) synthetic_tokens: VecDeque<SyntheticToken>,
     pub(super) alias_replays: Vec<AliasReplay>,
+    /// Alias expansions in this parse, ordered by their reserved lines.
+    pub(super) alias_sites: Vec<AliasSite>,
+    /// Anchored alias invocation words reported by nested parses of input text.
+    pub(super) nested_alias_expansions: Vec<Span>,
     pub(super) current_token: Option<LexedToken<'a>>,
     pub(super) current_word_cache: Option<Word>,
     pub(super) current_token_kind: Option<TokenKind>,
@@ -165,6 +169,8 @@ pub(super) struct ParserCheckpoint<'a> {
     pub(super) lexer: Lexer<'a>,
     pub(super) synthetic_tokens: VecDeque<SyntheticToken>,
     pub(super) alias_replays: Vec<AliasReplay>,
+    pub(super) alias_sites_len: usize,
+    pub(super) nested_alias_expansions_len: usize,
     pub(super) current_token: Option<LexedToken<'a>>,
     pub(super) current_token_kind: Option<TokenKind>,
     pub(super) current_keyword: Option<Keyword>,
@@ -194,6 +200,7 @@ pub(super) struct AliasDefinition {
     /// One entry per heredoc in the alias, set when its body starts in the alias text.
     pub(super) heredocs: Arc<[Option<AliasHeredoc>]>,
     pub(super) expands_next_word: bool,
+    pub(super) newlines: usize,
 }
 
 #[derive(Debug, Clone)]

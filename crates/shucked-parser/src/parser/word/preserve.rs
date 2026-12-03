@@ -135,6 +135,7 @@ impl<'a> Parser<'a> {
 
     pub(in crate::parser) fn source_matches(&self, span: Span, text: &str) -> bool {
         span.start.offset() <= span.end.offset()
+            && !is_alias_position(span.start)
             && self
                 .input
                 .get(span.start.offset()..span.end.offset())

@@ -49,8 +49,22 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// Consumes `{...}` after a `$` through its closing brace, nesting only on `${` as zsh
-    /// does inside `$((...))`, and copies it into `text` when given.
+    /// Consumes the `\<newline>` pairs a shell joins between `$(` and a second `(`.
+    fn skip_continuations_before_inner_paren(
+        &self,
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        cursor: &mut Position,
+    ) {
+        if self.dialect != ShellDialect::Zsh {
+            Self::skip_line_continuations(chars, cursor);
+        } else if chars.peek() == Some(&'\\') && chars.clone().nth(1) == Some('\n') {
+            Self::next_word_char_unwrap(chars, cursor);
+            Self::next_word_char_unwrap(chars, cursor);
+        }
+    }
+
+    /// Consumes `{...}` after a `$` through its closing brace, nesting only on `${`, and copies
+    /// it into `text` when given.
     pub(in crate::parser) fn consume_braced_parameter_body(
         chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
         cursor: &mut Position,
@@ -784,17 +798,16 @@ impl<'a> Parser<'a> {
 
             if chars.peek() == Some(&'(') {
                 Self::next_word_char_unwrap(&mut chars, &mut cursor);
-                if Self::char_after_continuations(&chars) == Some('(')
-                    && dollar_double_paren_opens_arithmetic({
-                        let mut probe = chars.clone();
-                        Self::skip_line_continuations(&mut probe, &mut Position::new());
-                        probe.skip(1)
-                    })
+                // bash drops every `\<newline>` in `$((...))`; zsh joins one before the second `(` only.
+                let joins_continuations = self.dialect != ShellDialect::Zsh;
+                let mut probe = chars.clone();
+                self.skip_continuations_before_inner_paren(&mut probe, &mut Position::new());
+                if probe.next() == Some('(')
+                    && dollar_double_paren_opens_arithmetic(probe, joins_continuations)
                 {
-                    Self::skip_line_continuations(&mut chars, &mut cursor);
+                    self.skip_continuations_before_inner_paren(&mut chars, &mut cursor);
                     Self::next_word_char_unwrap(&mut chars, &mut cursor);
-                    // zsh reads a `${...}` inside `$((...))` whole, so a `)` in it does not count.
-                    let skips_parameter_bodies = self.dialect == ShellDialect::Zsh;
+                    // A `)` in a `${...}` never closes the expansion; bash's lexer only counts it to end a word.
                     let expr_start = cursor;
                     let expression = if source_backed {
                         let mut depth = 2;
@@ -802,7 +815,7 @@ impl<'a> Parser<'a> {
                         while chars.peek().is_some() {
                             let c = Self::next_word_char_unwrap(&mut chars, &mut cursor);
                             match c {
-                                '$' if skips_parameter_bodies && chars.peek() == Some(&'{') => {
+                                '$' if chars.peek() == Some(&'{') => {
                                     Self::consume_braced_parameter_body(
                                         &mut chars,
                                         &mut cursor,
@@ -817,6 +830,9 @@ impl<'a> Parser<'a> {
                                 ')' => {
                                     depth -= 1;
                                     if depth == 1 {
+                                        if joins_continuations {
+                                            Self::skip_line_continuations(&mut chars, &mut cursor);
+                                        }
                                         continue;
                                     }
                                     if depth == 0 {
@@ -832,7 +848,7 @@ impl<'a> Parser<'a> {
                         let mut expr = String::new();
                         let mut depth = 2;
                         while let Some(c) = Self::next_word_char(&mut chars, &mut cursor) {
-                            if c == '$' && skips_parameter_bodies && chars.peek() == Some(&'{') {
+                            if c == '$' && chars.peek() == Some(&'{') {
                                 expr.push(c);
                                 Self::consume_braced_parameter_body(
                                     &mut chars,
@@ -848,6 +864,9 @@ impl<'a> Parser<'a> {
                                     break;
                                 }
                                 expr.push(c);
+                                if depth == 1 && joins_continuations {
+                                    Self::skip_line_continuations(&mut chars, &mut cursor);
+                                }
                             } else {
                                 expr.push(c);
                             }
@@ -2029,7 +2048,10 @@ impl<'a> Parser<'a> {
 
 /// Like `((`, `$((` is arithmetic only when the first `)` closing past the inner `(` is doubled;
 /// otherwise it is `$(` around a subshell, as in `$( (cmd) )`.
-fn dollar_double_paren_opens_arithmetic(mut chars: impl Iterator<Item = char>) -> bool {
+fn dollar_double_paren_opens_arithmetic(
+    mut chars: impl Iterator<Item = char>,
+    joins_continuations: bool,
+) -> bool {
     let mut depth = 0_usize;
     let mut braces = 0_usize;
     let mut in_single = false;
@@ -2055,8 +2077,17 @@ fn dollar_double_paren_opens_arithmetic(mut chars: impl Iterator<Item = char>) -
             '}' if braces > 0 => braces -= 1,
             '(' if plain && braces == 0 => depth += 1,
             ')' if plain && braces == 0 && depth > 0 => depth -= 1,
-            // Text cut short by an enclosing scan cannot show a single `)`, so it stays arithmetic.
-            ')' if plain && braces == 0 => return chars.next().is_none_or(|next| next == ')'),
+            ')' if plain && braces == 0 => {
+                let mut next = chars.next();
+                while joins_continuations && next == Some('\\') {
+                    if chars.next() != Some('\n') {
+                        return false;
+                    }
+                    next = chars.next();
+                }
+                // Text cut short by an enclosing scan cannot show a single `)`, so it stays arithmetic.
+                return next.is_none_or(|next| next == ')');
+            }
             _ => {}
         }
     }

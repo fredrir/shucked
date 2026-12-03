@@ -135,9 +135,13 @@ where
         }
 
         if first_leading_min_offset.is_none()
-            && attachments
+            && (attachments
                 .as_ref()
                 .is_some_and(|sequence| sequence.is_ambiguous())
+                || sequence_shares_alias_expansion(
+                    statements,
+                    self.source_map().alias_expansions(),
+                ))
             && let Some(span) = sequence_verbatim_span(statements, self.source_map())
         {
             if let Some(attachment) = attachments.as_ref()
@@ -226,6 +230,7 @@ where
         if stmt_facts.preserve_verbatim() {
             let rendered = stmt_facts.render_span().slice(source);
             if matches!(&stmt.command, Command::Simple(command) if simple_command_uses_synthetic_words(command, source))
+                || stmt_owns_alias_expansion(stmt, self.source_map().alias_expansions())
             {
                 self.write_rendered_shell_text(rendered);
             } else {

@@ -1032,6 +1032,7 @@ fn finalize_diagnostics(result: &mut LinterAnalysisResult<'_>, request: &Analysi
         request.settings,
         request.source_path,
     );
+    drop_fixes_touching_alias_expansions(&mut result.diagnostics, request.file());
 
     result
         .diagnostics
@@ -1081,6 +1082,27 @@ fn filter_suppressed_diagnostics(
 
         !suppression_index.is_suppressed(diagnostic.rule, line)
     });
+}
+
+/// Alias text is not in the source, so an edit near an alias invocation would rewrite other text.
+fn drop_fixes_touching_alias_expansions(diagnostics: &mut [Diagnostic], file: &File) {
+    if file.alias_expansions.is_empty() {
+        return;
+    }
+    let touches = |start, end| file.touches_alias_expansion(start, end);
+    for diagnostic in diagnostics {
+        if diagnostic
+            .fix
+            .as_ref()
+            .is_some_and(|fix| fix.any_edit_range(touches))
+        {
+            diagnostic.fix = None;
+            diagnostic.fix_title = None;
+        }
+        diagnostic
+            .alternative_fixes
+            .retain(|alternative| !alternative.fix.any_edit_range(touches));
+    }
 }
 
 fn filter_per_file_ignored_diagnostics(
@@ -1377,6 +1399,20 @@ mod tests {
     fn default_settings_run_without_emitting_noop_diagnostics() {
         let diagnostics = lint("#!/bin/bash\necho ok\n", &LinterSettings::default());
         assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn fixes_that_would_edit_an_alias_invocation_are_dropped() {
+        let source = "#!/bin/bash\nshopt -s expand_aliases\nalias ll='ls $x'\nll /tmp\necho $y\n";
+        let diagnostics = lint_for_rule(source, Rule::UnquotedExpansion);
+
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.span.slice(source), diagnostic.fix.is_some()))
+                .collect::<Vec<_>>(),
+            vec![("ll", false), ("$y", true)]
+        );
     }
 
     #[test]

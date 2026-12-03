@@ -44,11 +44,12 @@ impl<'a> Lexer<'a> {
                 content,
                 content_span: Span::from_positions(content_start, content_start),
                 terminated: true,
+                closer_trailing_blanks: None,
             };
         }
 
         content.push_str(&line);
-        let (content_end, terminated) = if ended_line {
+        let lines = if ended_line {
             content.push('\n');
             self.read_heredoc_lines(
                 &mut content,
@@ -57,13 +58,18 @@ impl<'a> Lexer<'a> {
                 heredoc_line_matches_delimiter,
             )
         } else {
-            (self.current_position(), false)
+            HeredocLines {
+                end: self.current_position(),
+                terminated: false,
+                closer_trailing_blanks: None,
+            }
         };
 
         HeredocRead {
             content,
-            content_span: Span::from_positions(content_start, content_end),
-            terminated,
+            content_span: Span::from_positions(content_start, lines.end),
+            terminated: lines.terminated,
+            closer_trailing_blanks: lines.closer_trailing_blanks,
         }
     }
 
@@ -157,8 +163,7 @@ impl<'a> Lexer<'a> {
         // position before we measure the body span.
         self.sync_offset_to_cursor();
         let content_start = self.current_position();
-        let (content_end, terminated) =
-            self.read_heredoc_lines(&mut content, delimiter, strip_tabs, matches_delimiter);
+        let lines = self.read_heredoc_lines(&mut content, delimiter, strip_tabs, matches_delimiter);
 
         // Re-inject the command-line tail so subsequent same-line tokens (pipes,
         // redirects, command words, additional heredocs) stay visible to the
@@ -174,24 +179,26 @@ impl<'a> Lexer<'a> {
 
         HeredocRead {
             content,
-            content_span: Span::from_positions(content_start, content_end),
-            terminated,
+            content_span: Span::from_positions(content_start, lines.end),
+            terminated: lines.terminated,
+            closer_trailing_blanks: lines.closer_trailing_blanks,
         }
     }
 
-    /// Read body lines until a closer line, returning where the body ends and whether it closed.
+    /// Read body lines until a closer line, returning where the body ends and how it closed.
     fn read_heredoc_lines(
         &mut self,
         content: &mut String,
         delimiter: &str,
         strip_tabs: bool,
         matches_delimiter: impl Fn(&str, &str, bool) -> bool,
-    ) -> (Position, bool) {
+    ) -> HeredocLines {
         self.sync_offset_to_cursor();
         let mut current_line = String::with_capacity(64);
         let mut current_line_start = self.current_position();
         let content_end;
         let mut terminated = false;
+        let mut closer_trailing_blanks = None;
 
         // Read lines until we find the delimiter
         loop {
@@ -215,6 +222,12 @@ impl<'a> Lexer<'a> {
                 if matches_delimiter(line, delimiter, strip_tabs) {
                     content_end = current_line_start;
                     terminated = true;
+                    closer_trailing_blanks = trailing_blanks_after_delimiter(
+                        current_line_start,
+                        line,
+                        delimiter,
+                        strip_tabs,
+                    );
                     self.consume_source_bytes(line_len);
                     if has_newline {
                         self.consume_ascii_chars(1);
@@ -243,6 +256,12 @@ impl<'a> Lexer<'a> {
                     if matches_delimiter(&current_line, delimiter, strip_tabs) {
                         content_end = current_line_start;
                         terminated = true;
+                        closer_trailing_blanks = trailing_blanks_after_delimiter(
+                            current_line_start,
+                            &current_line,
+                            delimiter,
+                            strip_tabs,
+                        );
                         break;
                     }
                     content.push_str(&current_line);
@@ -259,6 +278,12 @@ impl<'a> Lexer<'a> {
                     if matches_delimiter(&current_line, delimiter, strip_tabs) {
                         content_end = current_line_start;
                         terminated = true;
+                        closer_trailing_blanks = trailing_blanks_after_delimiter(
+                            current_line_start,
+                            &current_line,
+                            delimiter,
+                            strip_tabs,
+                        );
                         break;
                     }
                     if !current_line.is_empty() {
@@ -270,7 +295,11 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        (content_end, terminated)
+        HeredocLines {
+            end: content_end,
+            terminated,
+            closer_trailing_blanks,
+        }
     }
 
     pub(in crate::parser) fn heredoc_tail_line_join_stays_in_tail(&mut self) -> bool {
@@ -314,6 +343,32 @@ pub(in crate::parser) fn heredoc_line_matches_delimiter(
     };
 
     trailing.chars().all(|ch| matches!(ch, ' ' | '\t'))
+}
+
+struct HeredocLines {
+    end: Position,
+    terminated: bool,
+    closer_trailing_blanks: Option<Span>,
+}
+
+/// The blanks a lenient match let through after the delimiter; the shells reject such a closer.
+fn trailing_blanks_after_delimiter(
+    line_start: Position,
+    line: &str,
+    delimiter: &str,
+    strip_tabs: bool,
+) -> Option<Span> {
+    let indent = if strip_tabs {
+        line.len() - line.trim_start_matches('\t').len()
+    } else {
+        0
+    };
+    let blanks_start = indent + delimiter.len();
+    let blanks = line
+        .get(blanks_start..)
+        .filter(|blanks| !blanks.is_empty())?;
+    let start = line_start.advanced_by(&line[..blanks_start]);
+    Some(Span::from_positions(start, start.advanced_by(blanks)))
 }
 
 fn heredoc_line_is_delimiter(line: &str, delimiter: &str, strip_tabs: bool) -> bool {

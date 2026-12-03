@@ -134,10 +134,44 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_diagnostic_from_error(&self, error: Error) -> ParseDiagnostic {
-        let Error::Parse { message, .. } = error;
-        ParseDiagnostic {
+        let Error::Parse {
             message,
-            span: self.current_span,
+            line,
+            column,
+        } = error;
+        let start = self.current_span.start;
+        let span = if (line, column) == (start.line(), start.column()) {
+            self.current_span
+        } else {
+            self.char_span_at(line, column).unwrap_or(self.current_span)
+        };
+        ParseDiagnostic { message, span }
+    }
+
+    /// Span of the character at a 1-based line and column, found from the current token.
+    fn char_span_at(&self, line: usize, column: usize) -> Option<Span> {
+        let anchor = self.current_span.start;
+        if line == 0 || column == 0 {
+            return None;
         }
+        let line_start = if line <= anchor.line() {
+            self.input[..anchor.offset()]
+                .rmatch_indices('\n')
+                .nth(anchor.line() - line)
+                .map_or((line == 1).then_some(0), |(index, _)| Some(index + 1))?
+        } else {
+            let (index, _) = self.input[anchor.offset()..]
+                .match_indices('\n')
+                .nth(line - anchor.line() - 1)?;
+            anchor.offset() + index + 1
+        };
+        let (offset, ch) = self.input[line_start..]
+            .char_indices()
+            .take_while(|(_, ch)| *ch != '\n')
+            .nth(column - 1)?;
+        let start = Position::at(line, column, line_start + offset);
+        let mut end = start;
+        end.advance(ch);
+        Some(Span::from_positions(start, end))
     }
 }

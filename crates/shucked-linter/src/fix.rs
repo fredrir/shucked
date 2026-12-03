@@ -142,6 +142,13 @@ impl Fix {
     pub const fn applicability(&self) -> Applicability {
         self.applicability
     }
+
+    /// Whether `touches` holds for the byte range of any edit.
+    pub(crate) fn any_edit_range(&self, touches: impl Fn(usize, usize) -> bool) -> bool {
+        self.edits
+            .iter()
+            .any(|edit| touches(edit.start_offset(), edit.end_offset()))
+    }
 }
 
 /// Source text and count produced by [`apply_fixes`].

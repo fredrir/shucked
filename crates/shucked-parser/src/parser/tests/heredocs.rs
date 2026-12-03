@@ -547,6 +547,44 @@ echo $(c) \"$(c; echo after)\"
 }
 
 #[test]
+fn test_heredoc_records_blanks_after_a_closer_the_shells_reject() {
+    let input = "cat <<A\na\nA  \ncat <<-'B'\n\tb\n\tB\t\ncat <<''\nc\n \nx=$(cat <<D\nd\nD \n)\ncat <<E\ne\nE\n";
+    for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+        let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+        let mut heredocs = Vec::new();
+        for stmt in script.body.iter() {
+            collect_stmt_heredocs(stmt, &mut heredocs);
+        }
+        let x = expect_simple(&script.body[3]);
+        let AssignmentValue::Scalar(value) = &x.assignments[0].value else {
+            panic!("expected scalar assignment");
+        };
+        let WordPart::CommandSubstitution { body, .. } = &value.parts[0].kind else {
+            panic!("expected command substitution");
+        };
+        collect_stmt_heredocs(&body[0], &mut heredocs);
+
+        let blanks = heredocs
+            .iter()
+            .map(|heredoc| heredoc.closer_trailing_blanks.map(|span| span.slice(input)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            blanks,
+            [Some("  "), Some("\t"), Some(" "), None, Some(" ")],
+            "dialect: {dialect:?}"
+        );
+        assert!(heredocs.iter().all(|heredoc| heredoc.terminated));
+        assert_eq!(
+            heredocs
+                .iter()
+                .map(|heredoc| heredoc.closer_is_exact())
+                .collect::<Vec<_>>(),
+            [false, false, false, true, false]
+        );
+    }
+}
+
+#[test]
 fn test_heredoc_target_preserves_body_span() {
     let input = "cat <<'EOF'\nhello $name\nEOF\n";
     let script = Parser::new(input).parse().unwrap().file;

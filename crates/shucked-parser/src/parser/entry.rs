@@ -119,6 +119,8 @@ impl<'a> Parser<'a> {
             lexer,
             synthetic_tokens: VecDeque::new(),
             alias_replays: Vec::new(),
+            alias_sites: Vec::new(),
+            nested_alias_expansions: Vec::new(),
             current_token,
             current_word_cache: None,
             current_token_kind,

@@ -211,6 +211,14 @@ fn render_file<M: RenderMode>(
     }
 
     let facts = FormatterFacts::build(source, &file, resolved);
+    // The shells read every line after this closer as body text, so formatting them changes the body.
+    if let Some(blanks) = facts.inexact_heredoc_closer() {
+        return Err(FormatError::Parse {
+            message: "here-document closer has trailing blanks".to_owned(),
+            line: blanks.start.line(),
+            column: blanks.start.column(),
+        });
+    }
     let resolved = resolved.clone().with_line_ending(facts.line_ending());
     let context = RenderContext::new(source, &resolved, &facts);
     M::render(&file, context)

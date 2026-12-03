@@ -1,5 +1,3 @@
-use shucked_ast::Span;
-
 use crate::{Checker, Diagnostic, Edit, Fix, FixAvailability, Rule, Violation};
 
 pub struct SpacedTabstripClose;
@@ -16,41 +14,27 @@ impl Violation for SpacedTabstripClose {
     }
 
     fn fix_title(&self) -> Option<String> {
-        Some("delete spaces before the tab-stripped heredoc closer".to_owned())
+        Some("delete spaces before and blanks after the tab-stripped heredoc closer".to_owned())
     }
 }
 
 pub fn spaced_tabstrip_close(checker: &mut Checker) {
-    let source = checker.source();
     let diagnostics = checker
         .facts()
         .source_facts()
         .spaced_tabstrip_close_spans()
         .iter()
-        .copied()
-        .filter_map(|span| spaced_tabstrip_close_fix(span, source))
-        .map(|(span, fix)| Diagnostic::new(SpacedTabstripClose, span).with_fix(fix))
+        .filter(|(_, blanks)| !blanks.is_empty())
+        .map(|(span, blanks)| {
+            Diagnostic::new(SpacedTabstripClose, *span).with_fix(Fix::unsafe_edits(
+                blanks.iter().copied().map(Edit::deletion),
+            ))
+        })
         .collect::<Vec<_>>();
 
     for diagnostic in diagnostics {
         checker.report_diagnostic_dedup(diagnostic);
     }
-}
-
-fn spaced_tabstrip_close_fix(span: Span, source: &str) -> Option<(Span, Fix)> {
-    let start = span.start.offset();
-    let line = source.get(start..)?.split_inclusive('\n').next()?;
-    let mut edits = Vec::new();
-    let mut offset = start;
-    for ch in line.chars() {
-        match ch {
-            ' ' => edits.push(Edit::deletion_at(offset, offset + 1)),
-            '\t' => {}
-            _ => break,
-        }
-        offset += ch.len_utf8();
-    }
-    (!edits.is_empty()).then(|| (span, Fix::unsafe_edits(edits)))
 }
 
 #[cfg(test)]
@@ -103,6 +87,23 @@ END
 
         assert_eq!(result.fixes_applied, 1);
         assert_eq!(result.fixed_source, "#!/bin/sh\ncat <<-END\nx\n\tEND\n");
+        assert!(result.fixed_diagnostics.is_empty());
+    }
+
+    #[test]
+    fn fix_also_deletes_blanks_after_the_delimiter() {
+        let source = "#!/bin/sh\ncat <<-END\nx\n\t END \t\necho after\n";
+        let result = test_snippet_with_fix(
+            source,
+            &LinterSettings::for_rule(Rule::SpacedTabstripClose),
+            Applicability::Unsafe,
+        );
+
+        assert_eq!(result.fixes_applied, 1);
+        assert_eq!(
+            result.fixed_source,
+            "#!/bin/sh\ncat <<-END\nx\n\tEND\necho after\n"
+        );
         assert!(result.fixed_diagnostics.is_empty());
     }
 

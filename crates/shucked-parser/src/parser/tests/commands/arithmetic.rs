@@ -349,6 +349,70 @@ fn test_dollar_double_paren_is_arithmetic_only_when_first_unbalanced_close_is_do
 }
 
 #[test]
+fn test_line_continuations_between_double_parens_follow_each_shell() {
+    // bash drops every `\<newline>` in `$((...))`; zsh joins one between `$(` and `(` only.
+    for (input, bash_expression, zsh_expression) in [
+        ("echo $((1+2)\\\n)\n", Some("1+2"), None),
+        ("echo \"$((1+2)\\\n)\"\n", Some("1+2"), None),
+        ("echo $((1+2)\\\n\\\n)\n", Some("1+2"), None),
+        ("echo $(( (1) )\\\n)\n", Some(" (1) "), None),
+        ("echo $((1+2) )\n", None, None),
+        ("echo $(\\\n(1+2))\n", Some("1+2"), Some("1+2")),
+        ("echo $(\\\n\\\n(1+2))\n", Some("1+2"), None),
+        ("echo $(\\\n(1+2)\\\n)\n", Some("1+2"), None),
+    ] {
+        for (dialect, expected) in [
+            (ShellDialect::Bash, bash_expression),
+            (ShellDialect::Zsh, zsh_expression),
+        ] {
+            let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+            let mut part = &expect_simple(&script.body[0]).args[0].parts[0].kind;
+            if let WordPart::DoubleQuoted { parts, .. } = part {
+                part = &parts[0].kind;
+            }
+            match (part, expected) {
+                (WordPart::ArithmeticExpansion { expression, .. }, Some(expected)) => {
+                    assert_eq!(expression.slice(input), expected, "{dialect:?} {input:?}");
+                }
+                (WordPart::CommandSubstitution { .. }, None) => {}
+                _ => panic!("{dialect:?} {input:?}: unexpected {part:?}"),
+            }
+        }
+    }
+
+    // In the `((` command bash joins continuations between the opening parens only.
+    for (input, bash_left_paren) in [
+        ("((1+2)\\\n)\n", None),
+        ("(( (0) )\\\n)\n", None),
+        ("(\\\n(0))\n", Some("(\\\n(")),
+        ("(\\\n\\\n(0))\n", Some("(\\\n\\\n(")),
+        ("(\\\n(0)\\\n)\n", None),
+    ] {
+        let zsh = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap();
+        assert!(
+            matches!(
+                expect_compound(&zsh.file.body[0]).0,
+                AstCompoundCommand::Subshell(_)
+            ),
+            "zsh {input:?}"
+        );
+
+        let bash = Parser::new(input).parse().unwrap();
+        match (expect_compound(&bash.file.body[0]).0, bash_left_paren) {
+            (AstCompoundCommand::Arithmetic(command), Some(left_paren)) => {
+                assert_eq!(command.left_paren_span.slice(input), left_paren);
+                assert_eq!(command.expr_span.unwrap().slice(input), "0");
+                assert_eq!(command.span.slice(input), input.trim_end());
+            }
+            (AstCompoundCommand::Subshell(_), None) => {}
+            (compound, _) => panic!("bash {input:?}: unexpected {compound:?}"),
+        }
+    }
+}
+
+#[test]
 fn test_bash_double_paren_is_arithmetic_only_when_first_unbalanced_close_is_doubled() {
     let input = "((test x = x-g) || (test y = x-O2)); echo done\n";
     let script = Parser::new(input).parse().unwrap().file;

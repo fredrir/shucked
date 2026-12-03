@@ -280,7 +280,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        let span = Self::simple_command_span(start_span, &assignments, &words, &redirects);
+        let span = self.simple_command_span(start_span, &assignments, &words, &redirects);
 
         // Handle assignment-only or redirect-only commands with no command word.
         if words.is_empty() && (!assignments.is_empty() || !redirects.is_empty()) {
@@ -313,6 +313,7 @@ impl<'a> Parser<'a> {
     }
 
     fn simple_command_span(
+        &self,
         start_span: Span,
         assignments: &[Assignment],
         words: &[Word],
@@ -324,7 +325,7 @@ impl<'a> Parser<'a> {
             .into_iter()
             .chain(words.last().map(|word| word.span.end))
             .chain(redirects.iter().map(|redirect| redirect.span.end))
-            .max_by_key(Position::offset)
+            .max_by_key(|end| self.source_order(*end, true))
             .unwrap_or(start_span.end);
         Span::from_positions(start_span.start, end)
     }

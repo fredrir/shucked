@@ -6,6 +6,8 @@ impl<'a> Parser<'a> {
             lexer: self.lexer.clone(),
             synthetic_tokens: self.synthetic_tokens.clone(),
             alias_replays: self.alias_replays.clone(),
+            alias_sites_len: self.alias_sites.len(),
+            nested_alias_expansions_len: self.nested_alias_expansions.len(),
             current_token: self.current_token.clone(),
             current_token_kind: self.current_token_kind,
             current_keyword: self.current_keyword,
@@ -31,6 +33,9 @@ impl<'a> Parser<'a> {
         self.lexer = checkpoint.lexer;
         self.synthetic_tokens = checkpoint.synthetic_tokens;
         self.alias_replays = checkpoint.alias_replays;
+        self.alias_sites.truncate(checkpoint.alias_sites_len);
+        self.nested_alias_expansions
+            .truncate(checkpoint.nested_alias_expansions_len);
         self.current_token = checkpoint.current_token;
         // This is a cache over current_token/current_span, so rebuilding it is equivalent.
         self.current_word_cache = None;
@@ -176,6 +181,7 @@ impl<'a> Parser<'a> {
             tokens: tokens.into(),
             heredocs: heredocs.into(),
             expands_next_word: value.chars().last().is_some_and(char::is_whitespace),
+            newlines: memchr::memchr_iter(b'\n', value.as_bytes()).count(),
         }
     }
 
@@ -230,8 +236,8 @@ impl<'a> Parser<'a> {
 
             expands_next_word = alias.expands_next_word;
             self.peeked_token = None;
-            self.alias_replays
-                .push(AliasReplay::new(&alias, self.current_span.start));
+            let base = self.record_alias_site(alias.newlines);
+            self.alias_replays.push(AliasReplay::new(&alias, base));
             self.advance_raw();
         }
 
@@ -370,28 +376,31 @@ impl<'a> Parser<'a> {
         Self::consume_word_char_if(chars, cursor, expected)
     }
 
-    pub(super) fn rebase_redirects(redirects: &mut [Redirect], base: Position) {
+    pub(super) fn rebase_redirects<M: SpanMap>(redirects: &mut [Redirect], map: M) {
         for redirect in redirects {
-            redirect.span = redirect.span.rebased(base);
-            redirect.fd_var_span = redirect.fd_var_span.map(|span| span.rebased(base));
+            redirect.span = map.span(redirect.span);
+            redirect.operator_span = map.span(redirect.operator_span);
+            redirect.fd_var_span = redirect.fd_var_span.map(|span| map.span(span));
             match &mut redirect.target {
-                RedirectTarget::Word(word) => Self::rebase_word(word, base),
+                RedirectTarget::Word(word) => Self::rebase_word(word, map),
                 RedirectTarget::Heredoc(heredoc) => {
-                    heredoc.delimiter.span = heredoc.delimiter.span.rebased(base);
-                    Self::rebase_word(&mut heredoc.delimiter.raw, base);
-                    Self::rebase_heredoc_body(&mut heredoc.body, base);
+                    heredoc.delimiter.span = map.span(heredoc.delimiter.span);
+                    heredoc.closer_trailing_blanks =
+                        heredoc.closer_trailing_blanks.map(|span| map.span(span));
+                    Self::rebase_word(&mut heredoc.delimiter.raw, map);
+                    Self::rebase_heredoc_body(&mut heredoc.body, map);
                 }
             }
         }
     }
 
-    pub(super) fn rebase_assignments(assignments: &mut [Assignment], base: Position) {
+    pub(super) fn rebase_assignments<M: SpanMap>(assignments: &mut [Assignment], map: M) {
         for assignment in assignments {
-            assignment.span = assignment.span.rebased(base);
-            Self::rebase_var_ref(&mut assignment.target, base);
+            assignment.span = map.span(assignment.span);
+            Self::rebase_var_ref(&mut assignment.target, map);
             match &mut assignment.value {
-                AssignmentValue::Scalar(word) => Self::rebase_word(word, base),
-                AssignmentValue::Compound(array) => Self::rebase_array_expr(array, base),
+                AssignmentValue::Scalar(word) => Self::rebase_word(word, map),
+                AssignmentValue::Compound(array) => Self::rebase_array_expr(array, map),
             }
         }
     }

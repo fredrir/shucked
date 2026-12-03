@@ -112,7 +112,7 @@ impl<'a> Parser<'a> {
             else_branch,
             syntax,
             branch_syntax,
-            span: start_span.merge(end_span),
+            span: self.hull(start_span, end_span),
         })))
     }
 

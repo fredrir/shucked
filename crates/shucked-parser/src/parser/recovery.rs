@@ -125,12 +125,16 @@ impl<'a> Parser<'a> {
         let mut file = File {
             body: Self::stmt_seq_with_span(file_span, stmts),
             span: file_span,
+            alias_expansions: Vec::new(),
         };
+        let mut deferred = std::mem::take(self.deferred_diagnostics.get_mut());
+        let mut syntax_facts = std::mem::take(&mut self.syntax_facts);
+        self.anchor_alias_positions(&mut file, &mut terminal_error);
+        self.anchor_alias_diagnostics(&mut diagnostics);
+        self.anchor_alias_diagnostics(&mut deferred);
+        self.anchor_alias_syntax_facts(&mut syntax_facts);
         self.attach_comments_to_file(&mut file);
-        Self::merge_deferred_diagnostics(
-            &mut diagnostics,
-            std::mem::take(self.deferred_diagnostics.get_mut()),
-        );
+        Self::merge_deferred_diagnostics(&mut diagnostics, deferred);
 
         let status = if terminal_error.is_some() {
             ParseStatus::Fatal
@@ -145,7 +149,7 @@ impl<'a> Parser<'a> {
             diagnostics,
             status,
             terminal_error,
-            syntax_facts: std::mem::take(&mut self.syntax_facts),
+            syntax_facts,
         }
     }
 

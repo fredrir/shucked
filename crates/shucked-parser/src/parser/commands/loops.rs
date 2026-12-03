@@ -229,7 +229,7 @@ impl<'a> Parser<'a> {
             words: words.map(SmallVec::into_vec),
             body,
             syntax,
-            span: start_span.merge(end_span),
+            span: self.hull(start_span, end_span),
         })))
     }
 
@@ -505,7 +505,7 @@ impl<'a> Parser<'a> {
             count,
             body,
             syntax,
-            span: start_span.merge(end_span),
+            span: self.hull(start_span, end_span),
         })))
     }
 
@@ -607,7 +607,7 @@ impl<'a> Parser<'a> {
             words: words.into_vec(),
             body,
             syntax,
-            span: start_span.merge(end_span),
+            span: self.hull(start_span, end_span),
         })))
     }
 
@@ -803,7 +803,7 @@ impl<'a> Parser<'a> {
             words: words.into_vec(),
             body,
             done_span,
-            span: start_span.merge(end_span),
+            span: self.hull(start_span, end_span),
         })))
     }
 
@@ -817,12 +817,12 @@ impl<'a> Parser<'a> {
                         "syntax error: empty select loop body",
                         BraceBodyContext::Ordinary,
                     )?;
-                let span = left_brace_span.merge(right_brace_span);
+                let span = self.hull(left_brace_span, right_brace_span);
                 let group = CompoundCommand::BraceGroup(BraceGroupCommand { body, span });
                 return Ok((
                     Self::stmt_seq_with_span(
                         span,
-                        vec![Self::lower_non_sequence_command_to_stmt(Command::Compound(
+                        vec![self.lower_non_sequence_command_to_stmt(Command::Compound(
                             Box::new(group),
                             SmallVec::<[Redirect; 1]>::new(),
                         ))],
@@ -976,7 +976,7 @@ impl<'a> Parser<'a> {
             (
                 Self::stmt_seq_with_span(
                     span,
-                    vec![Self::lower_non_sequence_command_to_stmt(Command::Compound(
+                    vec![self.lower_non_sequence_command_to_stmt(Command::Compound(
                         Box::new(body),
                         SmallVec::<[Redirect; 1]>::new(),
                     ))],
@@ -1034,7 +1034,7 @@ impl<'a> Parser<'a> {
                 right_paren_span,
                 done_span,
                 body,
-                span: start_span.merge(end_span),
+                span: self.hull(start_span, end_span),
             },
         )))
     }
@@ -1062,12 +1062,12 @@ impl<'a> Parser<'a> {
                 "syntax error: empty brace group",
                 BraceBodyContext::Ordinary,
             )?;
-            let span = left_brace_span.merge(close_span);
+            let span = self.hull(left_brace_span, close_span);
             let body = CompoundCommand::BraceGroup(BraceGroupCommand { body, span });
             (
                 Self::stmt_seq_with_span(
                     span,
-                    vec![Self::lower_non_sequence_command_to_stmt(Command::Compound(
+                    vec![self.lower_non_sequence_command_to_stmt(Command::Compound(
                         Box::new(body),
                         SmallVec::<[Redirect; 1]>::new(),
                     ))],
@@ -1106,7 +1106,7 @@ impl<'a> Parser<'a> {
             condition,
             body,
             done_span,
-            span: start_span.merge(end_span),
+            span: self.hull(start_span, end_span),
         })))
     }
 
@@ -1133,12 +1133,12 @@ impl<'a> Parser<'a> {
                 "syntax error: empty brace group",
                 BraceBodyContext::Ordinary,
             )?;
-            let span = left_brace_span.merge(close_span);
+            let span = self.hull(left_brace_span, close_span);
             let body = CompoundCommand::BraceGroup(BraceGroupCommand { body, span });
             (
                 Self::stmt_seq_with_span(
                     span,
-                    vec![Self::lower_non_sequence_command_to_stmt(Command::Compound(
+                    vec![self.lower_non_sequence_command_to_stmt(Command::Compound(
                         Box::new(body),
                         SmallVec::<[Redirect; 1]>::new(),
                     ))],
@@ -1177,7 +1177,7 @@ impl<'a> Parser<'a> {
             condition,
             body,
             done_span,
-            span: start_span.merge(end_span),
+            span: self.hull(start_span, end_span),
         })))
     }
 }

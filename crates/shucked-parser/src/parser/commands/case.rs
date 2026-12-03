@@ -76,7 +76,7 @@ impl<'a> Parser<'a> {
             cases,
             close,
             esac_span,
-            span: start_span.merge(esac_span),
+            span: self.hull(start_span, esac_span),
         })))
     }
 

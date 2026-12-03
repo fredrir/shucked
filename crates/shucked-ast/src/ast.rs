@@ -56,6 +56,10 @@ impl SourceText {
     pub fn rebased(&mut self, base: Position) {
         self.span = self.span.rebased(base);
     }
+
+    pub fn map_span(&mut self, map: impl FnOnce(Span) -> Span) {
+        self.span = map(self.span);
+    }
 }
 
 impl From<Span> for SourceText {
@@ -168,6 +172,30 @@ pub struct File {
     pub body: StmtSeq,
     /// Source span of the entire file.
     pub span: Span,
+    /// Expanded alias invocation words, sorted by start. A node built only from alias text has
+    /// exactly one of these spans, so its span does not address its own text.
+    pub alias_expansions: Vec<Span>,
+}
+
+impl File {
+    /// The expanded alias invocation word that covers `span`, when `span` was built from alias text.
+    pub fn alias_expansion_containing(&self, span: Span) -> Option<Span> {
+        let index = self
+            .alias_expansions
+            .partition_point(|alias| alias.start.offset() <= span.start.offset());
+        let alias = *self.alias_expansions.get(index.checked_sub(1)?)?;
+        (span.end.offset() <= alias.end.offset()).then_some(alias)
+    }
+
+    /// Whether the byte range `start..end` overlaps or touches an expanded alias invocation word.
+    pub fn touches_alias_expansion(&self, start: usize, end: usize) -> bool {
+        let index = self
+            .alias_expansions
+            .partition_point(|alias| alias.end.offset() < start);
+        self.alias_expansions
+            .get(index)
+            .is_some_and(|alias| alias.start.offset() <= end)
+    }
 }
 
 /// A sequence of statements plus comments that belong around that sequence.
@@ -4081,6 +4109,16 @@ pub struct Heredoc {
     pub body: HeredocBody,
     /// Whether a closer line ended the body before its input ran out.
     pub terminated: bool,
+    /// Blanks after the delimiter on the closer line. The shells only end a body on an exact
+    /// closer line, so for them this line is body text; the parser ends the body here to recover.
+    pub closer_trailing_blanks: Option<Span>,
+}
+
+impl Heredoc {
+    /// Whether the shells end the body where the parser does.
+    pub fn closer_is_exact(&self) -> bool {
+        self.terminated && self.closer_trailing_blanks.is_none()
+    }
 }
 
 /// Parsed heredoc delimiter metadata.
@@ -5392,6 +5430,7 @@ mod tests {
                 body: HeredocBody::literal_with_span("body", Span::new())
                     .with_mode(HeredocBodyMode::Literal),
                 terminated: true,
+                closer_trailing_blanks: None,
             })),
         };
 
@@ -5579,8 +5618,27 @@ mod tests {
         let file = File {
             body: stmt_seq(vec![]),
             span: Span::new(),
+            alias_expansions: Vec::new(),
         };
         assert!(file.body.is_empty());
+    }
+
+    #[test]
+    fn file_alias_expansion_queries_include_the_word_edges() {
+        let word = Span::from_positions(Position::at(1, 5, 4), Position::at(1, 7, 6));
+        let file = File {
+            body: stmt_seq(vec![]),
+            span: Span::new(),
+            alias_expansions: vec![word],
+        };
+
+        assert!(file.touches_alias_expansion(6, 6));
+        assert!(file.touches_alias_expansion(0, 4));
+        assert!(!file.touches_alias_expansion(0, 3));
+        assert!(!file.touches_alias_expansion(7, 9));
+        assert_eq!(file.alias_expansion_containing(word), Some(word));
+        let wider = Span::from_positions(Position::at(1, 1, 0), Position::at(1, 8, 7));
+        assert_eq!(file.alias_expansion_containing(wider), None);
     }
 
     // --- Command enum variants ---

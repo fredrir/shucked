@@ -39,10 +39,8 @@ impl<'a> Parser<'a> {
             },
         };
         let redirects = self.parse_trailing_redirects();
-        Ok(Self::lower_non_sequence_command_to_stmt(Command::Compound(
-            Box::new(compound),
-            redirects,
-        )))
+        Ok(self
+            .lower_non_sequence_command_to_stmt(Command::Compound(Box::new(compound), redirects)))
     }
 
     pub(super) fn parse_function_header_entry(&mut self) -> Result<FunctionHeaderEntry> {
@@ -110,7 +108,7 @@ impl<'a> Parser<'a> {
         }
         let right_paren_span = self.current_span;
         self.advance();
-        Ok(left_paren_span.merge(right_paren_span))
+        Ok(self.hull(left_paren_span, right_paren_span))
     }
 
     pub(super) fn parse_zsh_function_body_stmt(&mut self) -> Result<Stmt> {
@@ -120,7 +118,7 @@ impl<'a> Parser<'a> {
         if self.at(TokenKind::LeftBrace) {
             let compound = self.parse_brace_group(BraceBodyContext::Function)?;
             let redirects = self.parse_trailing_redirects();
-            return Ok(Self::lower_non_sequence_command_to_stmt(Command::Compound(
+            return Ok(self.lower_non_sequence_command_to_stmt(Command::Compound(
                 Box::new(compound),
                 redirects,
             )));
@@ -128,9 +126,9 @@ impl<'a> Parser<'a> {
 
         self.parse_sublist()
     }
-    fn anonymous_function_span(start_span: Span, body: &Stmt, args: &[Word]) -> Span {
-        let span = start_span.merge(body.span);
-        args.last().map_or(span, |arg| span.merge(arg.span))
+    fn anonymous_function_span(&self, start_span: Span, body: &Stmt, args: &[Word]) -> Span {
+        let span = self.hull(start_span, body.span);
+        args.last().map_or(span, |arg| self.hull(span, arg.span))
     }
 
     pub(super) fn parse_anonymous_function_args_and_redirects(
@@ -209,7 +207,7 @@ impl<'a> Parser<'a> {
             if entries.is_empty() {
                 let body = self.parse_zsh_function_body_stmt()?;
                 let (args, redirects) = self.parse_anonymous_function_args_and_redirects()?;
-                let span = Self::anonymous_function_span(start_span, &body, &args);
+                let span = self.anonymous_function_span(start_span, &body, &args);
                 return Ok(Command::AnonymousFunction(
                     AnonymousFunctionCommand {
                         surface: AnonymousFunctionSurface::FunctionKeyword {
@@ -232,7 +230,7 @@ impl<'a> Parser<'a> {
                 self.parse_zsh_function_body_stmt()?
             } else {
                 let at = Span::from_positions(self.current_span.start, self.current_span.start);
-                Self::lower_non_sequence_command_to_stmt(Command::Simple(SimpleCommand {
+                self.lower_non_sequence_command_to_stmt(Command::Simple(SimpleCommand {
                     name: Word::literal(""),
                     args: SmallVec::new(),
                     redirects: SmallVec::new(),
@@ -241,7 +239,7 @@ impl<'a> Parser<'a> {
                     span: at,
                 }))
             };
-            let span = start_span.merge(body.span);
+            let span = self.hull(start_span, body.span);
             return Ok(Command::Function(FunctionDef {
                 header: FunctionHeader {
                     function_keyword_span: Some(start_span),
@@ -263,7 +261,7 @@ impl<'a> Parser<'a> {
         };
 
         let body = self.parse_function_body_command(allow_bare_compound)?;
-        let span = start_span.merge(body.span);
+        let span = self.hull(start_span, body.span);
 
         Ok(Command::Function(FunctionDef {
             header: FunctionHeader {
@@ -304,7 +302,7 @@ impl<'a> Parser<'a> {
                 entries: vec![entry],
                 trailing_parens_span: Some(trailing_parens_span),
             },
-            span: start_span.merge(body.span),
+            span: self.hull(start_span, body.span),
             body: Box::new(body),
         }))
     }
@@ -354,7 +352,7 @@ impl<'a> Parser<'a> {
         let parens_span = self.parse_function_parens_span()?;
         let body = self.parse_zsh_function_body_stmt()?;
         let (args, redirects) = self.parse_anonymous_function_args_and_redirects()?;
-        let span = Self::anonymous_function_span(start_span, &body, &args);
+        let span = self.anonymous_function_span(start_span, &body, &args);
         Ok(Command::AnonymousFunction(
             AnonymousFunctionCommand {
                 surface: AnonymousFunctionSurface::Parens { parens_span },

@@ -1129,6 +1129,7 @@ pub(crate) struct FormatterFacts<'source> {
     cases: CaseFacts<'source>,
     compound: CompoundFacts,
     indexer: Indexer,
+    inexact_heredoc_closer: Option<Span>,
 }
 
 impl<'source> FormatterFacts<'source> {
@@ -1147,6 +1148,11 @@ impl<'source> FormatterFacts<'source> {
 
     pub(crate) fn source_map(&self) -> &SourceMap<'source> {
         &self.source_map
+    }
+
+    /// Trailing blanks of the first heredoc closer line that the shells read as body text.
+    pub(crate) fn inexact_heredoc_closer(&self) -> Option<Span> {
+        self.inexact_heredoc_closer
     }
 
     pub(crate) fn stmt(&self, stmt: &Stmt) -> &StmtFacts {
@@ -1757,6 +1763,7 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
                 cases: CaseFacts::default(),
                 compound: CompoundFacts::default(),
                 indexer,
+                inexact_heredoc_closer: None,
             },
             layout: LayoutAnnotations::default(),
             comment_attachments,
@@ -1765,6 +1772,9 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
     }
 
     fn build(mut self, file: &File) -> FormatterFacts<'source> {
+        self.facts
+            .source_map
+            .set_alias_expansions(file.alias_expansions.clone());
         // File-level comments belong to the root sequence even before its first statement.
         self.sequence_comment_floors
             .insert(FactSpan::from(file.body.span), 0);
@@ -2556,6 +2566,9 @@ impl<'source, 'options> FormatterFactsBuilder<'source, 'options> {
             return summary;
         }
         if let Some(heredoc) = redirect.heredoc() {
+            if self.facts.inexact_heredoc_closer.is_none() {
+                self.facts.inexact_heredoc_closer = heredoc.closer_trailing_blanks;
+            }
             let delimiter = self.visit_word(&heredoc.delimiter.raw);
             let mut summary = delimiter;
             summary.merge(self.visit_heredoc_body(&heredoc.body));

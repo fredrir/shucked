@@ -23,6 +23,7 @@ struct SourceMapData {
     hash_offsets: Vec<usize>,
     track_alignment: bool,
     formatted_code_widths: OnceLock<HashMap<usize, usize>>,
+    alias_expansions: OnceLock<Vec<Span>>,
 }
 
 impl<'a> SourceMap<'a> {
@@ -112,8 +113,19 @@ impl<'a> SourceMap<'a> {
                 hash_offsets,
                 track_alignment,
                 formatted_code_widths: OnceLock::new(),
+                alias_expansions: OnceLock::new(),
             }),
         }
+    }
+
+    pub(crate) fn set_alias_expansions(&self, spans: Vec<Span>) {
+        let _ = self.data.alias_expansions.set(spans);
+    }
+
+    /// Alias invocation words whose expansion the parser read in place of their source text.
+    #[must_use]
+    pub(crate) fn alias_expansions(&self) -> &[Span] {
+        self.data.alias_expansions.get().map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn set_formatted_code_widths(&self, widths: HashMap<usize, usize>) {

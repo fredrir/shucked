@@ -17,8 +17,19 @@ impl<'a> Parser<'a> {
         self.deferred_diagnostics
             .get_mut()
             .extend(Self::rebased_diagnostics(&output.diagnostics, base));
-        Self::materialize_stmt_seq_source_backing(&mut output.file.body, source);
-        Self::rebase_file(&mut output.file, base);
+        if is_alias_position(base) {
+            Self::rebase_file(&mut output.file, SourceOwningRebase { base, source });
+        } else {
+            Self::materialize_stmt_seq_source_backing(&mut output.file.body, source);
+            Self::rebase_file(&mut output.file, base);
+            self.nested_alias_expansions.extend(
+                output
+                    .file
+                    .alias_expansions
+                    .iter()
+                    .map(|span| span.rebased(base)),
+            );
+        }
         output.file.body
     }
 
@@ -57,8 +68,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn redirect_span(operator_span: Span, target: &Word) -> Span {
-        Self::merge_optional_span(operator_span, target.span)
+    pub(super) fn redirect_span(&self, operator_span: Span, target: &Word) -> Span {
+        self.optional_hull(operator_span, target.span)
     }
 
     pub(super) fn optional_span(start: Position, end: Position) -> Option<Span> {
@@ -131,228 +142,218 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    pub(super) fn rebase_file(file: &mut File, base: Position) {
-        file.span = file.span.rebased(base);
-        Self::rebase_stmt_seq(&mut file.body, base);
+    pub(super) fn rebase_file<M: SpanMap>(file: &mut File, map: M) {
+        file.span = map.span(file.span);
+        Self::rebase_stmt_seq(&mut file.body, map);
     }
 
-    pub(super) fn rebase_comments(comments: &mut [Comment], base: Position) {
-        let base_offset = TextSize::new(base.offset() as u32);
-        for comment in comments {
-            comment.range = comment.range.offset_by(base_offset);
-        }
-    }
-
-    pub(super) fn rebase_stmt_seq(sequence: &mut StmtSeq, base: Position) {
-        sequence.span = sequence.span.rebased(base);
-        Self::rebase_comments(&mut sequence.leading_comments, base);
+    pub(super) fn rebase_stmt_seq<M: SpanMap>(sequence: &mut StmtSeq, map: M) {
+        sequence.span = map.span(sequence.span);
+        map.comments(&mut sequence.leading_comments);
         for stmt in &mut sequence.stmts {
-            Self::rebase_stmt(stmt, base);
+            Self::rebase_stmt(stmt, map);
         }
-        Self::rebase_comments(&mut sequence.trailing_comments, base);
+        map.comments(&mut sequence.trailing_comments);
     }
 
-    pub(super) fn rebase_stmt(stmt: &mut Stmt, base: Position) {
-        stmt.span = stmt.span.rebased(base);
-        Self::rebase_comments(&mut stmt.leading_comments, base);
-        Self::rebase_comments(&mut stmt.interior_comments, base);
-        stmt.terminator_span = stmt.terminator_span.map(|span| span.rebased(base));
-        if let Some(comment) = &mut stmt.inline_comment {
-            let base_offset = TextSize::new(base.offset() as u32);
-            comment.range = comment.range.offset_by(base_offset);
-        }
-        Self::rebase_redirects(&mut stmt.redirects, base);
-        Self::rebase_ast_command(&mut stmt.command, base);
+    pub(super) fn rebase_stmt<M: SpanMap>(stmt: &mut Stmt, map: M) {
+        stmt.span = map.span(stmt.span);
+        map.comments(&mut stmt.leading_comments);
+        map.comments(&mut stmt.interior_comments);
+        stmt.terminator_span = stmt.terminator_span.map(|span| map.span(span));
+        map.inline_comment(&mut stmt.inline_comment);
+        Self::rebase_redirects(&mut stmt.redirects, map);
+        Self::rebase_ast_command(&mut stmt.command, map);
     }
 
-    pub(super) fn rebase_ast_command(command: &mut AstCommand, base: Position) {
+    pub(super) fn rebase_ast_command<M: SpanMap>(command: &mut AstCommand, map: M) {
         match command {
             AstCommand::Simple(simple) => {
-                simple.span = simple.span.rebased(base);
-                Self::rebase_word(&mut simple.name, base);
-                Self::rebase_words(&mut simple.args, base);
-                Self::rebase_assignments(&mut simple.assignments, base);
+                simple.span = map.span(simple.span);
+                Self::rebase_word(&mut simple.name, map);
+                Self::rebase_words(&mut simple.args, map);
+                Self::rebase_assignments(&mut simple.assignments, map);
                 for argument in &mut simple.arithmetic_args {
-                    Self::rebase_arithmetic_expr(&mut argument.expression, base);
+                    Self::rebase_arithmetic_expr(&mut argument.expression, map);
                 }
             }
             AstCommand::Builtin(builtin) => match builtin {
                 AstBuiltinCommand::Break(command) => {
-                    command.span = command.span.rebased(base);
+                    command.span = map.span(command.span);
                     if let Some(depth) = &mut command.depth {
-                        Self::rebase_word(depth, base);
+                        Self::rebase_word(depth, map);
                     }
-                    Self::rebase_words(&mut command.extra_args, base);
-                    Self::rebase_assignments(&mut command.assignments, base);
+                    Self::rebase_words(&mut command.extra_args, map);
+                    Self::rebase_assignments(&mut command.assignments, map);
                 }
                 AstBuiltinCommand::Continue(command) => {
-                    command.span = command.span.rebased(base);
+                    command.span = map.span(command.span);
                     if let Some(depth) = &mut command.depth {
-                        Self::rebase_word(depth, base);
+                        Self::rebase_word(depth, map);
                     }
-                    Self::rebase_words(&mut command.extra_args, base);
-                    Self::rebase_assignments(&mut command.assignments, base);
+                    Self::rebase_words(&mut command.extra_args, map);
+                    Self::rebase_assignments(&mut command.assignments, map);
                 }
                 AstBuiltinCommand::Return(command) => {
-                    command.span = command.span.rebased(base);
+                    command.span = map.span(command.span);
                     if let Some(code) = &mut command.code {
-                        Self::rebase_word(code, base);
+                        Self::rebase_word(code, map);
                     }
-                    Self::rebase_words(&mut command.extra_args, base);
-                    Self::rebase_assignments(&mut command.assignments, base);
+                    Self::rebase_words(&mut command.extra_args, map);
+                    Self::rebase_assignments(&mut command.assignments, map);
                 }
                 AstBuiltinCommand::Exit(command) => {
-                    command.span = command.span.rebased(base);
+                    command.span = map.span(command.span);
                     if let Some(code) = &mut command.code {
-                        Self::rebase_word(code, base);
+                        Self::rebase_word(code, map);
                     }
-                    Self::rebase_words(&mut command.extra_args, base);
-                    Self::rebase_assignments(&mut command.assignments, base);
+                    Self::rebase_words(&mut command.extra_args, map);
+                    Self::rebase_assignments(&mut command.assignments, map);
                 }
             },
             AstCommand::Decl(decl) => {
-                decl.span = decl.span.rebased(base);
-                decl.variant_span = decl.variant_span.rebased(base);
-                Self::rebase_assignments(&mut decl.assignments, base);
+                decl.span = map.span(decl.span);
+                decl.variant_span = map.span(decl.variant_span);
+                Self::rebase_assignments(&mut decl.assignments, map);
                 for operand in &mut decl.operands {
                     match operand {
                         DeclOperand::Flag(word) | DeclOperand::Dynamic(word) => {
-                            Self::rebase_word(word, base);
+                            Self::rebase_word(word, map);
                         }
-                        DeclOperand::Name(name) => Self::rebase_var_ref(name, base),
+                        DeclOperand::Name(name) => Self::rebase_var_ref(name, map),
                         DeclOperand::Assignment(assignment) => {
-                            Self::rebase_assignments(std::slice::from_mut(assignment), base);
+                            Self::rebase_assignments(std::slice::from_mut(assignment), map);
                         }
                     }
                 }
             }
             AstCommand::Binary(binary) => {
-                binary.span = binary.span.rebased(base);
-                binary.op_span = binary.op_span.rebased(base);
-                Self::rebase_stmt(binary.left.as_mut(), base);
-                Self::rebase_stmt(binary.right.as_mut(), base);
+                binary.span = map.span(binary.span);
+                binary.op_span = map.span(binary.op_span);
+                Self::rebase_stmt(binary.left.as_mut(), map);
+                Self::rebase_stmt(binary.right.as_mut(), map);
             }
-            AstCommand::Compound(compound) => Self::rebase_compound(compound, base),
+            AstCommand::Compound(compound) => Self::rebase_compound(compound, map),
             AstCommand::Function(function) => {
-                function.span = function.span.rebased(base);
+                function.span = map.span(function.span);
                 if let Some(span) = &mut function.header.function_keyword_span {
-                    *span = span.rebased(base);
+                    *span = map.span(*span);
                 }
                 if let Some(span) = &mut function.header.trailing_parens_span {
-                    *span = span.rebased(base);
+                    *span = map.span(*span);
                 }
                 for entry in &mut function.header.entries {
-                    Self::rebase_word(&mut entry.word, base);
+                    Self::rebase_word(&mut entry.word, map);
                 }
-                Self::rebase_stmt(function.body.as_mut(), base);
+                Self::rebase_stmt(function.body.as_mut(), map);
             }
             AstCommand::AnonymousFunction(function) => {
-                function.span = function.span.rebased(base);
+                function.span = map.span(function.span);
                 function.surface = match function.surface {
                     AnonymousFunctionSurface::FunctionKeyword {
                         function_keyword_span,
                     } => AnonymousFunctionSurface::FunctionKeyword {
-                        function_keyword_span: function_keyword_span.rebased(base),
+                        function_keyword_span: map.span(function_keyword_span),
                     },
                     AnonymousFunctionSurface::Parens { parens_span } => {
                         AnonymousFunctionSurface::Parens {
-                            parens_span: parens_span.rebased(base),
+                            parens_span: map.span(parens_span),
                         }
                     }
                 };
-                Self::rebase_stmt(function.body.as_mut(), base);
-                Self::rebase_words(&mut function.args, base);
+                Self::rebase_stmt(function.body.as_mut(), map);
+                Self::rebase_words(&mut function.args, map);
             }
         }
     }
 
-    pub(super) fn rebase_subscript(subscript: &mut Subscript, base: Position) {
-        subscript.text.rebased(base);
+    pub(super) fn rebase_subscript<M: SpanMap>(subscript: &mut Subscript, map: M) {
+        map.source_text(&mut subscript.text);
         if let Some(raw) = &mut subscript.raw {
-            raw.rebased(base);
+            map.source_text(raw);
         }
         if let Some(word) = &mut subscript.word_ast {
-            Self::rebase_word(word, base);
+            Self::rebase_word(word, map);
         }
         if let Some(expr) = &mut subscript.arithmetic_ast {
-            Self::rebase_arithmetic_expr(expr, base);
+            Self::rebase_arithmetic_expr(expr, map);
         }
     }
 
-    pub(super) fn rebase_var_ref(reference: &mut VarRef, base: Position) {
-        reference.span = reference.span.rebased(base);
-        reference.name_span = reference.name_span.rebased(base);
+    pub(super) fn rebase_var_ref<M: SpanMap>(reference: &mut VarRef, map: M) {
+        reference.span = map.span(reference.span);
+        reference.name_span = map.span(reference.name_span);
         if let Some(subscript) = &mut reference.subscript {
-            Self::rebase_subscript(subscript, base);
+            Self::rebase_subscript(subscript, map);
         }
     }
 
-    pub(super) fn rebase_array_expr(array: &mut ArrayExpr, base: Position) {
-        array.span = array.span.rebased(base);
+    pub(super) fn rebase_array_expr<M: SpanMap>(array: &mut ArrayExpr, map: M) {
+        array.span = map.span(array.span);
         for element in &mut array.elements {
             match element {
-                ArrayElem::Sequential(word) => Self::rebase_word(word, base),
+                ArrayElem::Sequential(word) => Self::rebase_word(word, map),
                 ArrayElem::Keyed { key, value } | ArrayElem::KeyedAppend { key, value } => {
-                    Self::rebase_subscript(key, base);
-                    Self::rebase_word(value, base);
+                    Self::rebase_subscript(key, map);
+                    Self::rebase_word(value, map);
                 }
             }
         }
     }
 
-    pub(super) fn rebase_compound(compound: &mut CompoundCommand, base: Position) {
+    pub(super) fn rebase_compound<M: SpanMap>(compound: &mut CompoundCommand, map: M) {
         match compound {
             CompoundCommand::If(command) => {
-                command.span = command.span.rebased(base);
+                command.span = map.span(command.span);
                 command.syntax = match command.syntax {
                     IfSyntax::ThenFi { then_span, fi_span } => IfSyntax::ThenFi {
-                        then_span: then_span.rebased(base),
-                        fi_span: fi_span.rebased(base),
+                        then_span: map.span(then_span),
+                        fi_span: map.span(fi_span),
                     },
                     IfSyntax::Brace {
                         left_brace_span,
                         right_brace_span,
                     } => IfSyntax::Brace {
-                        left_brace_span: left_brace_span.rebased(base),
-                        right_brace_span: right_brace_span.rebased(base),
+                        left_brace_span: map.span(left_brace_span),
+                        right_brace_span: map.span(right_brace_span),
                     },
                     IfSyntax::Mixed { fi_span } => IfSyntax::Mixed {
-                        fi_span: fi_span.map(|span| span.rebased(base)),
+                        fi_span: fi_span.map(|span| map.span(span)),
                     },
                 };
                 for branch in &mut command.branch_syntax {
                     *branch = match *branch {
                         IfBranchSyntax::Then { then_span } => IfBranchSyntax::Then {
-                            then_span: then_span.rebased(base),
+                            then_span: map.span(then_span),
                         },
                         IfBranchSyntax::Brace {
                             left_brace_span,
                             right_brace_span,
                         } => IfBranchSyntax::Brace {
-                            left_brace_span: left_brace_span.rebased(base),
-                            right_brace_span: right_brace_span.rebased(base),
+                            left_brace_span: map.span(left_brace_span),
+                            right_brace_span: map.span(right_brace_span),
                         },
                         IfBranchSyntax::Short => IfBranchSyntax::Short,
                     };
                 }
-                Self::rebase_stmt_seq(&mut command.condition, base);
-                Self::rebase_stmt_seq(&mut command.then_branch, base);
+                Self::rebase_stmt_seq(&mut command.condition, map);
+                Self::rebase_stmt_seq(&mut command.then_branch, map);
                 for (condition, body) in &mut command.elif_branches {
-                    Self::rebase_stmt_seq(condition, base);
-                    Self::rebase_stmt_seq(body, base);
+                    Self::rebase_stmt_seq(condition, map);
+                    Self::rebase_stmt_seq(body, map);
                 }
                 if let Some(else_branch) = &mut command.else_branch {
-                    Self::rebase_stmt_seq(else_branch, base);
+                    Self::rebase_stmt_seq(else_branch, map);
                 }
             }
             CompoundCommand::For(command) => {
-                command.span = command.span.rebased(base);
+                command.span = map.span(command.span);
                 for target in &mut command.targets {
-                    target.span = target.span.rebased(base);
-                    Self::rebase_word(&mut target.word, base);
+                    target.span = map.span(target.span);
+                    Self::rebase_word(&mut target.word, map);
                 }
                 if let Some(words) = &mut command.words {
-                    Self::rebase_words(words, base);
+                    Self::rebase_words(words, map);
                 }
                 command.syntax = match command.syntax {
                     ForSyntax::InDoDone {
@@ -360,21 +361,21 @@ impl<'a> Parser<'a> {
                         do_span,
                         done_span,
                     } => ForSyntax::InDoDone {
-                        in_span: in_span.map(|span| span.rebased(base)),
-                        do_span: do_span.rebased(base),
-                        done_span: done_span.rebased(base),
+                        in_span: in_span.map(|span| map.span(span)),
+                        do_span: map.span(do_span),
+                        done_span: map.span(done_span),
                     },
                     ForSyntax::InDirect { in_span } => ForSyntax::InDirect {
-                        in_span: in_span.map(|span| span.rebased(base)),
+                        in_span: in_span.map(|span| map.span(span)),
                     },
                     ForSyntax::InBrace {
                         in_span,
                         left_brace_span,
                         right_brace_span,
                     } => ForSyntax::InBrace {
-                        in_span: in_span.map(|span| span.rebased(base)),
-                        left_brace_span: left_brace_span.rebased(base),
-                        right_brace_span: right_brace_span.rebased(base),
+                        in_span: in_span.map(|span| map.span(span)),
+                        left_brace_span: map.span(left_brace_span),
+                        right_brace_span: map.span(right_brace_span),
                     },
                     ForSyntax::ParenDoDone {
                         left_paren_span,
@@ -382,17 +383,17 @@ impl<'a> Parser<'a> {
                         do_span,
                         done_span,
                     } => ForSyntax::ParenDoDone {
-                        left_paren_span: left_paren_span.rebased(base),
-                        right_paren_span: right_paren_span.rebased(base),
-                        do_span: do_span.rebased(base),
-                        done_span: done_span.rebased(base),
+                        left_paren_span: map.span(left_paren_span),
+                        right_paren_span: map.span(right_paren_span),
+                        do_span: map.span(do_span),
+                        done_span: map.span(done_span),
                     },
                     ForSyntax::ParenDirect {
                         left_paren_span,
                         right_paren_span,
                     } => ForSyntax::ParenDirect {
-                        left_paren_span: left_paren_span.rebased(base),
-                        right_paren_span: right_paren_span.rebased(base),
+                        left_paren_span: map.span(left_paren_span),
+                        right_paren_span: map.span(right_paren_span),
                     },
                     ForSyntax::ParenBrace {
                         left_paren_span,
@@ -400,40 +401,40 @@ impl<'a> Parser<'a> {
                         left_brace_span,
                         right_brace_span,
                     } => ForSyntax::ParenBrace {
-                        left_paren_span: left_paren_span.rebased(base),
-                        right_paren_span: right_paren_span.rebased(base),
-                        left_brace_span: left_brace_span.rebased(base),
-                        right_brace_span: right_brace_span.rebased(base),
+                        left_paren_span: map.span(left_paren_span),
+                        right_paren_span: map.span(right_paren_span),
+                        left_brace_span: map.span(left_brace_span),
+                        right_brace_span: map.span(right_brace_span),
                     },
                 };
-                Self::rebase_stmt_seq(&mut command.body, base);
+                Self::rebase_stmt_seq(&mut command.body, map);
             }
             CompoundCommand::Repeat(command) => {
-                command.span = command.span.rebased(base);
-                Self::rebase_word(&mut command.count, base);
+                command.span = map.span(command.span);
+                Self::rebase_word(&mut command.count, map);
                 command.syntax = match command.syntax {
                     RepeatSyntax::DoDone { do_span, done_span } => RepeatSyntax::DoDone {
-                        do_span: do_span.rebased(base),
-                        done_span: done_span.rebased(base),
+                        do_span: map.span(do_span),
+                        done_span: map.span(done_span),
                     },
                     RepeatSyntax::Direct => RepeatSyntax::Direct,
                     RepeatSyntax::Brace {
                         left_brace_span,
                         right_brace_span,
                     } => RepeatSyntax::Brace {
-                        left_brace_span: left_brace_span.rebased(base),
-                        right_brace_span: right_brace_span.rebased(base),
+                        left_brace_span: map.span(left_brace_span),
+                        right_brace_span: map.span(right_brace_span),
                     },
                 };
-                Self::rebase_stmt_seq(&mut command.body, base);
+                Self::rebase_stmt_seq(&mut command.body, map);
             }
             CompoundCommand::Foreach(command) => {
-                command.span = command.span.rebased(base);
+                command.span = map.span(command.span);
                 for target in &mut command.targets {
-                    target.span = target.span.rebased(base);
-                    Self::rebase_word(&mut target.word, base);
+                    target.span = map.span(target.span);
+                    Self::rebase_word(&mut target.word, map);
                 }
-                Self::rebase_words(&mut command.words, base);
+                Self::rebase_words(&mut command.words, map);
                 command.syntax = match command.syntax {
                     ForeachSyntax::ParenBrace {
                         left_paren_span,
@@ -441,10 +442,10 @@ impl<'a> Parser<'a> {
                         left_brace_span,
                         right_brace_span,
                     } => ForeachSyntax::ParenBrace {
-                        left_paren_span: left_paren_span.rebased(base),
-                        right_paren_span: right_paren_span.rebased(base),
-                        left_brace_span: left_brace_span.rebased(base),
-                        right_brace_span: right_brace_span.rebased(base),
+                        left_paren_span: map.span(left_paren_span),
+                        right_paren_span: map.span(right_paren_span),
+                        left_brace_span: map.span(left_brace_span),
+                        right_brace_span: map.span(right_brace_span),
                     },
                     ForeachSyntax::ParenDoDone {
                         left_paren_span,
@@ -452,129 +453,130 @@ impl<'a> Parser<'a> {
                         do_span,
                         done_span,
                     } => ForeachSyntax::ParenDoDone {
-                        left_paren_span: left_paren_span.rebased(base),
-                        right_paren_span: right_paren_span.rebased(base),
-                        do_span: do_span.rebased(base),
-                        done_span: done_span.rebased(base),
+                        left_paren_span: map.span(left_paren_span),
+                        right_paren_span: map.span(right_paren_span),
+                        do_span: map.span(do_span),
+                        done_span: map.span(done_span),
                     },
                     ForeachSyntax::ParenEnd {
                         left_paren_span,
                         right_paren_span,
                         end_span,
                     } => ForeachSyntax::ParenEnd {
-                        left_paren_span: left_paren_span.rebased(base),
-                        right_paren_span: right_paren_span.rebased(base),
-                        end_span: end_span.rebased(base),
+                        left_paren_span: map.span(left_paren_span),
+                        right_paren_span: map.span(right_paren_span),
+                        end_span: map.span(end_span),
                     },
                     ForeachSyntax::InDoDone {
                         in_span,
                         do_span,
                         done_span,
                     } => ForeachSyntax::InDoDone {
-                        in_span: in_span.rebased(base),
-                        do_span: do_span.rebased(base),
-                        done_span: done_span.rebased(base),
+                        in_span: map.span(in_span),
+                        do_span: map.span(do_span),
+                        done_span: map.span(done_span),
                     },
                     ForeachSyntax::InBrace {
                         in_span,
                         left_brace_span,
                         right_brace_span,
                     } => ForeachSyntax::InBrace {
-                        in_span: in_span.rebased(base),
-                        left_brace_span: left_brace_span.rebased(base),
-                        right_brace_span: right_brace_span.rebased(base),
+                        in_span: map.span(in_span),
+                        left_brace_span: map.span(left_brace_span),
+                        right_brace_span: map.span(right_brace_span),
                     },
                     ForeachSyntax::InEnd { in_span, end_span } => ForeachSyntax::InEnd {
-                        in_span: in_span.rebased(base),
-                        end_span: end_span.rebased(base),
+                        in_span: map.span(in_span),
+                        end_span: map.span(end_span),
                     },
                 };
-                Self::rebase_stmt_seq(&mut command.body, base);
+                Self::rebase_stmt_seq(&mut command.body, map);
             }
             CompoundCommand::ArithmeticFor(command) => {
-                command.span = command.span.rebased(base);
-                command.left_paren_span = command.left_paren_span.rebased(base);
-                command.init_span = command.init_span.map(|span| span.rebased(base));
+                command.span = map.span(command.span);
+                command.left_paren_span = map.span(command.left_paren_span);
+                command.init_span = command.init_span.map(|span| map.span(span));
                 if let Some(expr) = &mut command.init_ast {
-                    Self::rebase_arithmetic_expr(expr, base);
+                    Self::rebase_arithmetic_expr(expr, map);
                 }
-                command.first_semicolon_span = command.first_semicolon_span.rebased(base);
-                command.condition_span = command.condition_span.map(|span| span.rebased(base));
+                command.first_semicolon_span = map.span(command.first_semicolon_span);
+                command.condition_span = command.condition_span.map(|span| map.span(span));
                 if let Some(expr) = &mut command.condition_ast {
-                    Self::rebase_arithmetic_expr(expr, base);
+                    Self::rebase_arithmetic_expr(expr, map);
                 }
-                command.second_semicolon_span = command.second_semicolon_span.rebased(base);
-                command.step_span = command.step_span.map(|span| span.rebased(base));
+                command.second_semicolon_span = map.span(command.second_semicolon_span);
+                command.step_span = command.step_span.map(|span| map.span(span));
                 if let Some(expr) = &mut command.step_ast {
-                    Self::rebase_arithmetic_expr(expr, base);
+                    Self::rebase_arithmetic_expr(expr, map);
                 }
-                command.right_paren_span = command.right_paren_span.rebased(base);
-                command.done_span = command.done_span.map(|span| span.rebased(base));
-                Self::rebase_stmt_seq(&mut command.body, base);
+                command.right_paren_span = map.span(command.right_paren_span);
+                command.done_span = command.done_span.map(|span| map.span(span));
+                Self::rebase_stmt_seq(&mut command.body, map);
             }
             CompoundCommand::While(command) => {
-                command.span = command.span.rebased(base);
-                command.done_span = command.done_span.map(|span| span.rebased(base));
-                Self::rebase_stmt_seq(&mut command.condition, base);
-                Self::rebase_stmt_seq(&mut command.body, base);
+                command.span = map.span(command.span);
+                command.done_span = command.done_span.map(|span| map.span(span));
+                Self::rebase_stmt_seq(&mut command.condition, map);
+                Self::rebase_stmt_seq(&mut command.body, map);
             }
             CompoundCommand::Until(command) => {
-                command.span = command.span.rebased(base);
-                command.done_span = command.done_span.map(|span| span.rebased(base));
-                Self::rebase_stmt_seq(&mut command.condition, base);
-                Self::rebase_stmt_seq(&mut command.body, base);
+                command.span = map.span(command.span);
+                command.done_span = command.done_span.map(|span| map.span(span));
+                Self::rebase_stmt_seq(&mut command.condition, map);
+                Self::rebase_stmt_seq(&mut command.body, map);
             }
             CompoundCommand::Case(command) => {
-                command.span = command.span.rebased(base);
-                command.esac_span = command.esac_span.rebased(base);
-                Self::rebase_word(&mut command.word, base);
+                command.span = map.span(command.span);
+                command.esac_span = map.span(command.esac_span);
+                Self::rebase_word(&mut command.word, map);
                 for case in &mut command.cases {
-                    Self::rebase_patterns(&mut case.patterns, base);
-                    Self::rebase_stmt_seq(&mut case.body, base);
+                    Self::rebase_patterns(&mut case.patterns, map);
+                    Self::rebase_stmt_seq(&mut case.body, map);
+                    case.terminator_span = case.terminator_span.map(|span| map.span(span));
                 }
             }
             CompoundCommand::Select(command) => {
-                command.span = command.span.rebased(base);
-                command.variable_span = command.variable_span.rebased(base);
-                command.done_span = command.done_span.map(|span| span.rebased(base));
-                Self::rebase_words(&mut command.words, base);
-                Self::rebase_stmt_seq(&mut command.body, base);
+                command.span = map.span(command.span);
+                command.variable_span = map.span(command.variable_span);
+                command.done_span = command.done_span.map(|span| map.span(span));
+                Self::rebase_words(&mut command.words, map);
+                Self::rebase_stmt_seq(&mut command.body, map);
             }
             CompoundCommand::Subshell(SubshellCommand { body, span })
             | CompoundCommand::BraceGroup(BraceGroupCommand { body, span }) => {
-                *span = span.rebased(base);
-                Self::rebase_stmt_seq(body, base);
+                *span = map.span(*span);
+                Self::rebase_stmt_seq(body, map);
             }
             CompoundCommand::Arithmetic(command) => {
-                command.span = command.span.rebased(base);
-                command.left_paren_span = command.left_paren_span.rebased(base);
-                command.expr_span = command.expr_span.map(|span| span.rebased(base));
+                command.span = map.span(command.span);
+                command.left_paren_span = map.span(command.left_paren_span);
+                command.expr_span = command.expr_span.map(|span| map.span(span));
                 if let Some(expr) = &mut command.expr_ast {
-                    Self::rebase_arithmetic_expr(expr, base);
+                    Self::rebase_arithmetic_expr(expr, map);
                 }
-                command.right_paren_span = command.right_paren_span.rebased(base);
+                command.right_paren_span = map.span(command.right_paren_span);
             }
             CompoundCommand::Time(command) => {
-                command.span = command.span.rebased(base);
+                command.span = map.span(command.span);
                 if let Some(inner) = &mut command.command {
-                    Self::rebase_stmt(inner.as_mut(), base);
+                    Self::rebase_stmt(inner.as_mut(), map);
                 }
             }
             CompoundCommand::Conditional(command) => {
-                command.span = command.span.rebased(base);
-                command.left_bracket_span = command.left_bracket_span.rebased(base);
-                command.right_bracket_span = command.right_bracket_span.rebased(base);
-                Self::rebase_conditional_expr(&mut command.expression, base);
+                command.span = map.span(command.span);
+                command.left_bracket_span = map.span(command.left_bracket_span);
+                command.right_bracket_span = map.span(command.right_bracket_span);
+                Self::rebase_conditional_expr(&mut command.expression, map);
             }
             CompoundCommand::Coproc(command) => {
-                command.span = command.span.rebased(base);
-                command.name_span = command.name_span.map(|span| span.rebased(base));
-                Self::rebase_stmt(command.body.as_mut(), base);
+                command.span = map.span(command.span);
+                command.name_span = command.name_span.map(|span| map.span(span));
+                Self::rebase_stmt(command.body.as_mut(), map);
             }
             CompoundCommand::Always(command) => {
-                command.span = command.span.rebased(base);
-                Self::rebase_stmt_seq(&mut command.body, base);
-                Self::rebase_stmt_seq(&mut command.always_body, base);
+                command.span = map.span(command.span);
+                Self::rebase_stmt_seq(&mut command.body, map);
+                Self::rebase_stmt_seq(&mut command.always_body, map);
             }
         }
     }
@@ -676,15 +678,15 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn rebase_words(words: &mut [Word], base: Position) {
+    pub(super) fn rebase_words<M: SpanMap>(words: &mut [Word], map: M) {
         for word in words {
-            Self::rebase_word(word, base);
+            Self::rebase_word(word, map);
         }
     }
 
-    pub(super) fn rebase_patterns(patterns: &mut [Pattern], base: Position) {
+    pub(super) fn rebase_patterns<M: SpanMap>(patterns: &mut [Pattern], map: M) {
         for pattern in patterns {
-            Self::rebase_pattern(pattern, base);
+            Self::rebase_pattern(pattern, map);
         }
     }
 
@@ -1164,79 +1166,88 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn rebase_word(word: &mut Word, base: Position) {
-        word.span = word.span.rebased(base);
+    pub(super) fn rebase_word<M: SpanMap>(word: &mut Word, map: M) {
+        word.span = map.span(word.span);
         for brace in &mut word.brace_syntax {
-            brace.span = brace.span.rebased(base);
+            brace.span = map.span(brace.span);
         }
-        Self::rebase_word_parts(&mut word.parts, base);
+        Self::rebase_word_parts(&mut word.parts, map);
     }
 
-    pub(super) fn rebase_heredoc_body(body: &mut HeredocBody, base: Position) {
-        body.span = body.span.rebased(base);
+    pub(super) fn rebase_heredoc_body<M: SpanMap>(body: &mut HeredocBody, map: M) {
+        body.span = map.span(body.span);
         for part in &mut body.parts {
-            Self::rebase_heredoc_body_part(part, base);
+            Self::rebase_heredoc_body_part(part, map);
         }
     }
 
-    pub(super) fn rebase_pattern(pattern: &mut Pattern, base: Position) {
-        pattern.span = pattern.span.rebased(base);
-        Self::rebase_pattern_parts(&mut pattern.parts, base);
+    pub(super) fn rebase_pattern<M: SpanMap>(pattern: &mut Pattern, map: M) {
+        pattern.span = map.span(pattern.span);
+        Self::rebase_pattern_parts(&mut pattern.parts, map);
     }
 
-    pub(super) fn rebase_word_parts(parts: &mut [WordPartNode], base: Position) {
+    pub(super) fn rebase_word_parts<M: SpanMap>(parts: &mut [WordPartNode], map: M) {
         for part in parts {
-            Self::rebase_word_part(part, base);
+            Self::rebase_word_part(part, map);
         }
     }
 
-    pub(super) fn rebase_pattern_parts(parts: &mut [PatternPartNode], base: Position) {
+    pub(super) fn rebase_pattern_parts<M: SpanMap>(parts: &mut [PatternPartNode], map: M) {
         for part in parts {
-            part.span = part.span.rebased(base);
+            if let PatternPart::Literal(text) = &mut part.kind {
+                map.literal(text, part.span);
+            }
+            part.span = map.span(part.span);
             match &mut part.kind {
-                PatternPart::CharClass(text) => text.rebased(base),
-                PatternPart::Group { patterns, .. } => Self::rebase_patterns(patterns, base),
-                PatternPart::Word(word) => Self::rebase_word(word, base),
+                PatternPart::CharClass(text) => map.source_text(text),
+                PatternPart::Group { patterns, .. } => Self::rebase_patterns(patterns, map),
+                PatternPart::Word(word) => Self::rebase_word(word, map),
                 PatternPart::Literal(_) | PatternPart::AnyString | PatternPart::AnyChar => {}
             }
         }
     }
 
-    pub(super) fn rebase_heredoc_body_part(part: &mut HeredocBodyPartNode, base: Position) {
-        part.span = part.span.rebased(base);
+    pub(super) fn rebase_heredoc_body_part<M: SpanMap>(part: &mut HeredocBodyPartNode, map: M) {
+        if let HeredocBodyPart::Literal(text) = &mut part.kind {
+            map.literal(text, part.span);
+        }
+        part.span = map.span(part.span);
         match &mut part.kind {
             HeredocBodyPart::Literal(_) | HeredocBodyPart::Variable(_) => {}
-            HeredocBodyPart::CommandSubstitution { body, .. } => Self::rebase_stmt_seq(body, base),
+            HeredocBodyPart::CommandSubstitution { body, .. } => Self::rebase_stmt_seq(body, map),
             HeredocBodyPart::ArithmeticExpansion {
                 expression,
                 expression_ast,
                 expression_word_ast,
                 ..
             } => {
-                expression.rebased(base);
-                Self::rebase_word(expression_word_ast, base);
+                map.source_text(expression);
+                Self::rebase_word(expression_word_ast, map);
                 if let Some(expr) = expression_ast {
-                    Self::rebase_arithmetic_expr(expr, base);
+                    Self::rebase_arithmetic_expr(expr, map);
                 }
             }
             HeredocBodyPart::Parameter(parameter) => {
-                parameter.span = parameter.span.rebased(base);
-                parameter.raw_body.rebased(base);
-                Self::rebase_parameter_expansion_syntax(&mut parameter.syntax, base);
+                parameter.span = map.span(parameter.span);
+                map.source_text(&mut parameter.raw_body);
+                Self::rebase_parameter_expansion_syntax(&mut parameter.syntax, map);
             }
         }
     }
 
-    pub(super) fn rebase_word_part(part: &mut WordPartNode, base: Position) {
-        part.span = part.span.rebased(base);
+    pub(super) fn rebase_word_part<M: SpanMap>(part: &mut WordPartNode, map: M) {
+        if let WordPart::Literal(text) = &mut part.kind {
+            map.literal(text, part.span);
+        }
+        part.span = map.span(part.span);
         match &mut part.kind {
-            WordPart::ZshQualifiedGlob(glob) => Self::rebase_zsh_qualified_glob(glob, base),
-            WordPart::SingleQuoted { value, .. } => value.rebased(base),
-            WordPart::DoubleQuoted { parts, .. } => Self::rebase_word_parts(parts, base),
+            WordPart::ZshQualifiedGlob(glob) => Self::rebase_zsh_qualified_glob(glob, map),
+            WordPart::SingleQuoted { value, .. } => map.source_text(value),
+            WordPart::DoubleQuoted { parts, .. } => Self::rebase_word_parts(parts, map),
             WordPart::Parameter(parameter) => {
-                parameter.span = parameter.span.rebased(base);
-                parameter.raw_body.rebased(base);
-                Self::rebase_parameter_expansion_syntax(&mut parameter.syntax, base);
+                parameter.span = map.span(parameter.span);
+                map.source_text(&mut parameter.raw_body);
+                Self::rebase_parameter_expansion_syntax(&mut parameter.syntax, map);
             }
             WordPart::ParameterExpansion {
                 reference,
@@ -1245,13 +1256,13 @@ impl<'a> Parser<'a> {
                 operand_word_ast,
                 ..
             } => {
-                Self::rebase_var_ref(reference, base);
+                Self::rebase_var_ref(reference, map);
                 match operator.as_mut() {
                     ParameterOp::RemovePrefixShort { pattern }
                     | ParameterOp::RemovePrefixLong { pattern }
                     | ParameterOp::RemoveSuffixShort { pattern }
                     | ParameterOp::RemoveSuffixLong { pattern } => {
-                        Self::rebase_pattern(pattern, base);
+                        Self::rebase_pattern(pattern, map);
                     }
                     ParameterOp::ReplaceFirst {
                         pattern,
@@ -1263,8 +1274,8 @@ impl<'a> Parser<'a> {
                         replacement,
                         ..
                     } => {
-                        Self::rebase_pattern(pattern, base);
-                        replacement.rebased(base);
+                        Self::rebase_pattern(pattern, map);
+                        map.source_text(replacement);
                     }
                     ParameterOp::UseDefault
                     | ParameterOp::AssignDefault
@@ -1276,17 +1287,17 @@ impl<'a> Parser<'a> {
                     | ParameterOp::LowerAll => {}
                 }
                 if let Some(operand) = operand {
-                    operand.rebased(base);
+                    map.source_text(operand);
                 }
                 if let Some(word_ast) = operand_word_ast {
-                    Self::rebase_word(word_ast, base);
+                    Self::rebase_word(word_ast, map);
                 }
             }
             WordPart::ArrayAccess(reference)
             | WordPart::Length(reference)
             | WordPart::ArrayLength(reference)
             | WordPart::ArrayIndices(reference)
-            | WordPart::Transformation { reference, .. } => Self::rebase_var_ref(reference, base),
+            | WordPart::Transformation { reference, .. } => Self::rebase_var_ref(reference, map),
             WordPart::Substring {
                 reference,
                 offset,
@@ -1307,20 +1318,20 @@ impl<'a> Parser<'a> {
                 length_word_ast,
                 ..
             } => {
-                Self::rebase_var_ref(reference, base);
-                offset.rebased(base);
-                Self::rebase_word(offset_word_ast, base);
+                Self::rebase_var_ref(reference, map);
+                map.source_text(offset);
+                Self::rebase_word(offset_word_ast, map);
                 if let Some(expr) = offset_ast {
-                    Self::rebase_arithmetic_expr(expr, base);
+                    Self::rebase_arithmetic_expr(expr, map);
                 }
                 if let Some(length) = length {
-                    length.rebased(base);
+                    map.source_text(length);
                 }
                 if let Some(word_ast) = length_word_ast {
-                    Self::rebase_word(word_ast, base);
+                    Self::rebase_word(word_ast, map);
                 }
                 if let Some(expr) = length_ast {
-                    Self::rebase_arithmetic_expr(expr, base);
+                    Self::rebase_arithmetic_expr(expr, map);
                 }
             }
             WordPart::IndirectExpansion {
@@ -1330,15 +1341,15 @@ impl<'a> Parser<'a> {
                 operand_word_ast,
                 ..
             } => {
-                Self::rebase_var_ref(reference, base);
+                Self::rebase_var_ref(reference, map);
                 if let Some(operator) = operator {
-                    Self::rebase_parameter_operator(operator, base);
+                    Self::rebase_parameter_operator(operator, map);
                 }
                 if let Some(operand) = operand {
-                    operand.rebased(base);
+                    map.source_text(operand);
                 }
                 if let Some(word_ast) = operand_word_ast {
-                    Self::rebase_word(word_ast, base);
+                    Self::rebase_word(word_ast, map);
                 }
             }
             WordPart::ArithmeticExpansion {
@@ -1347,79 +1358,79 @@ impl<'a> Parser<'a> {
                 expression_word_ast,
                 ..
             } => {
-                expression.rebased(base);
-                Self::rebase_word(expression_word_ast, base);
+                map.source_text(expression);
+                Self::rebase_word(expression_word_ast, map);
                 if let Some(expr) = expression_ast {
-                    Self::rebase_arithmetic_expr(expr, base);
+                    Self::rebase_arithmetic_expr(expr, map);
                 }
             }
             WordPart::CommandSubstitution { body, .. }
-            | WordPart::ProcessSubstitution { body, .. } => Self::rebase_stmt_seq(body, base),
+            | WordPart::ProcessSubstitution { body, .. } => Self::rebase_stmt_seq(body, map),
             WordPart::Literal(_) | WordPart::Variable(_) | WordPart::PrefixMatch { .. } => {}
         }
     }
 
-    pub(super) fn rebase_zsh_qualified_glob(glob: &mut ZshQualifiedGlob, base: Position) {
-        glob.span = glob.span.rebased(base);
+    pub(super) fn rebase_zsh_qualified_glob<M: SpanMap>(glob: &mut ZshQualifiedGlob, map: M) {
+        glob.span = map.span(glob.span);
         for segment in &mut glob.segments {
-            Self::rebase_zsh_glob_segment(segment, base);
+            Self::rebase_zsh_glob_segment(segment, map);
         }
         if let Some(qualifiers) = &mut glob.qualifiers {
-            Self::rebase_zsh_glob_qualifier_group(qualifiers, base);
+            Self::rebase_zsh_glob_qualifier_group(qualifiers, map);
         }
     }
 
-    pub(super) fn rebase_zsh_glob_segment(segment: &mut ZshGlobSegment, base: Position) {
+    pub(super) fn rebase_zsh_glob_segment<M: SpanMap>(segment: &mut ZshGlobSegment, map: M) {
         match segment {
-            ZshGlobSegment::Pattern(pattern) => Self::rebase_pattern(pattern, base),
+            ZshGlobSegment::Pattern(pattern) => Self::rebase_pattern(pattern, map),
             ZshGlobSegment::InlineControl(control) => {
-                Self::rebase_zsh_inline_glob_control(control, base)
+                Self::rebase_zsh_inline_glob_control(control, map)
             }
         }
     }
 
-    pub(super) fn rebase_zsh_inline_glob_control(
+    pub(super) fn rebase_zsh_inline_glob_control<M: SpanMap>(
         control: &mut ZshInlineGlobControl,
-        base: Position,
+        map: M,
     ) {
         match control {
             ZshInlineGlobControl::CaseInsensitive { span }
             | ZshInlineGlobControl::Backreferences { span }
             | ZshInlineGlobControl::StartAnchor { span }
             | ZshInlineGlobControl::EndAnchor { span } => {
-                *span = span.rebased(base);
+                *span = map.span(*span);
             }
         }
     }
 
-    pub(super) fn rebase_zsh_glob_qualifier_group(
+    pub(super) fn rebase_zsh_glob_qualifier_group<M: SpanMap>(
         group: &mut ZshGlobQualifierGroup,
-        base: Position,
+        map: M,
     ) {
-        group.span = group.span.rebased(base);
+        group.span = map.span(group.span);
         for fragment in &mut group.fragments {
             match fragment {
                 ZshGlobQualifier::Negation { span } | ZshGlobQualifier::Flag { span, .. } => {
-                    *span = span.rebased(base);
+                    *span = map.span(*span);
                 }
                 ZshGlobQualifier::LetterSequence { text, span } => {
-                    *span = span.rebased(base);
-                    text.rebased(base);
+                    *span = map.span(*span);
+                    map.source_text(text);
                 }
                 ZshGlobQualifier::NumericArgument { span, start, end } => {
-                    *span = span.rebased(base);
-                    start.rebased(base);
+                    *span = map.span(*span);
+                    map.source_text(start);
                     if let Some(end) = end {
-                        end.rebased(base);
+                        map.source_text(end);
                     }
                 }
             }
         }
     }
 
-    pub(super) fn rebase_parameter_expansion_syntax(
+    pub(super) fn rebase_parameter_expansion_syntax<M: SpanMap>(
         syntax: &mut ParameterExpansionSyntax,
-        base: Position,
+        map: M,
     ) {
         match syntax {
             ParameterExpansionSyntax::Bourne(syntax) => match syntax {
@@ -1427,7 +1438,7 @@ impl<'a> Parser<'a> {
                 | BourneParameterExpansion::Length { reference }
                 | BourneParameterExpansion::Indices { reference }
                 | BourneParameterExpansion::Transformation { reference, .. } => {
-                    Self::rebase_var_ref(reference, base);
+                    Self::rebase_var_ref(reference, map);
                 }
                 BourneParameterExpansion::Indirect {
                     reference,
@@ -1436,15 +1447,15 @@ impl<'a> Parser<'a> {
                     operand_word_ast,
                     ..
                 } => {
-                    Self::rebase_var_ref(reference, base);
+                    Self::rebase_var_ref(reference, map);
                     if let Some(operator) = operator {
-                        Self::rebase_parameter_operator(operator, base);
+                        Self::rebase_parameter_operator(operator, map);
                     }
                     if let Some(operand) = operand {
-                        operand.rebased(base);
+                        map.source_text(operand);
                     }
                     if let Some(word_ast) = operand_word_ast {
-                        Self::rebase_word(word_ast, base);
+                        Self::rebase_word(word_ast, map);
                     }
                 }
                 BourneParameterExpansion::PrefixMatch { .. } => {}
@@ -1457,20 +1468,20 @@ impl<'a> Parser<'a> {
                     length_ast,
                     length_word_ast,
                 } => {
-                    Self::rebase_var_ref(reference, base);
-                    offset.rebased(base);
-                    Self::rebase_word(offset_word_ast, base);
+                    Self::rebase_var_ref(reference, map);
+                    map.source_text(offset);
+                    Self::rebase_word(offset_word_ast, map);
                     if let Some(expr) = offset_ast {
-                        Self::rebase_arithmetic_expr(expr, base);
+                        Self::rebase_arithmetic_expr(expr, map);
                     }
                     if let Some(length) = length {
-                        length.rebased(base);
+                        map.source_text(length);
                     }
                     if let Some(word_ast) = length_word_ast {
-                        Self::rebase_word(word_ast, base);
+                        Self::rebase_word(word_ast, map);
                     }
                     if let Some(expr) = length_ast {
-                        Self::rebase_arithmetic_expr(expr, base);
+                        Self::rebase_arithmetic_expr(expr, map);
                     }
                 }
                 BourneParameterExpansion::Operation {
@@ -1480,40 +1491,40 @@ impl<'a> Parser<'a> {
                     operand_word_ast,
                     ..
                 } => {
-                    Self::rebase_var_ref(reference, base);
-                    Self::rebase_parameter_operator(operator, base);
+                    Self::rebase_var_ref(reference, map);
+                    Self::rebase_parameter_operator(operator, map);
                     if let Some(operand) = operand {
-                        operand.rebased(base);
+                        map.source_text(operand);
                     }
                     if let Some(word_ast) = operand_word_ast {
-                        Self::rebase_word(word_ast, base);
+                        Self::rebase_word(word_ast, map);
                     }
                 }
             },
             ParameterExpansionSyntax::Zsh(syntax) => {
                 match &mut syntax.target {
                     ZshExpansionTarget::Reference(reference) => {
-                        Self::rebase_var_ref(reference, base)
+                        Self::rebase_var_ref(reference, map)
                     }
-                    ZshExpansionTarget::Word(word) => Self::rebase_word(word, base),
+                    ZshExpansionTarget::Word(word) => Self::rebase_word(word, map),
                     ZshExpansionTarget::Nested(parameter) => {
-                        parameter.span = parameter.span.rebased(base);
-                        parameter.raw_body.rebased(base);
-                        Self::rebase_parameter_expansion_syntax(&mut parameter.syntax, base);
+                        parameter.span = map.span(parameter.span);
+                        map.source_text(&mut parameter.raw_body);
+                        Self::rebase_parameter_expansion_syntax(&mut parameter.syntax, map);
                     }
                     ZshExpansionTarget::Empty => {}
                 }
                 for modifier in &mut syntax.modifiers {
-                    modifier.span = modifier.span.rebased(base);
+                    modifier.span = map.span(modifier.span);
                     if let Some(argument) = &mut modifier.argument {
-                        argument.rebased(base);
+                        map.source_text(argument);
                     }
                     if let Some(argument_word_ast) = &mut modifier.argument_word_ast {
-                        Self::rebase_word(argument_word_ast, base);
+                        Self::rebase_word(argument_word_ast, map);
                     }
                 }
                 if let Some(length_prefix) = &mut syntax.length_prefix {
-                    *length_prefix = length_prefix.rebased(base);
+                    *length_prefix = map.span(*length_prefix);
                 }
                 if let Some(operation) = &mut syntax.operation {
                     match operation {
@@ -1532,12 +1543,12 @@ impl<'a> Parser<'a> {
                             operand_word_ast,
                             ..
                         } => {
-                            operand.rebased(base);
-                            Self::rebase_word(operand_word_ast, base);
+                            map.source_text(operand);
+                            Self::rebase_word(operand_word_ast, map);
                         }
                         ZshExpansionOperation::Unknown { text, word_ast } => {
-                            text.rebased(base);
-                            Self::rebase_word(word_ast, base);
+                            map.source_text(text);
+                            Self::rebase_word(word_ast, map);
                         }
                         ZshExpansionOperation::ReplacementOperation {
                             pattern,
@@ -1546,13 +1557,13 @@ impl<'a> Parser<'a> {
                             replacement_word_ast,
                             ..
                         } => {
-                            pattern.rebased(base);
-                            Self::rebase_word(pattern_word_ast, base);
+                            map.source_text(pattern);
+                            Self::rebase_word(pattern_word_ast, map);
                             if let Some(replacement) = replacement {
-                                replacement.rebased(base);
+                                map.source_text(replacement);
                             }
                             if let Some(replacement_word_ast) = replacement_word_ast {
-                                Self::rebase_word(replacement_word_ast, base);
+                                Self::rebase_word(replacement_word_ast, map);
                             }
                         }
                         ZshExpansionOperation::Slice {
@@ -1561,13 +1572,13 @@ impl<'a> Parser<'a> {
                             length,
                             length_word_ast,
                         } => {
-                            offset.rebased(base);
-                            Self::rebase_word(offset_word_ast, base);
+                            map.source_text(offset);
+                            Self::rebase_word(offset_word_ast, map);
                             if let Some(length) = length {
-                                length.rebased(base);
+                                map.source_text(length);
                             }
                             if let Some(length_word_ast) = length_word_ast {
-                                Self::rebase_word(length_word_ast, base);
+                                Self::rebase_word(length_word_ast, map);
                             }
                         }
                     }
@@ -1576,13 +1587,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn rebase_parameter_operator(operator: &mut ParameterOp, base: Position) {
+    pub(super) fn rebase_parameter_operator<M: SpanMap>(operator: &mut ParameterOp, map: M) {
         match operator {
             ParameterOp::RemovePrefixShort { pattern }
             | ParameterOp::RemovePrefixLong { pattern }
             | ParameterOp::RemoveSuffixShort { pattern }
             | ParameterOp::RemoveSuffixLong { pattern } => {
-                Self::rebase_pattern(pattern, base);
+                Self::rebase_pattern(pattern, map);
             }
             ParameterOp::ReplaceFirst {
                 pattern,
@@ -1594,9 +1605,9 @@ impl<'a> Parser<'a> {
                 replacement,
                 replacement_word_ast,
             } => {
-                Self::rebase_pattern(pattern, base);
-                replacement.rebased(base);
-                Self::rebase_word(replacement_word_ast, base);
+                Self::rebase_pattern(pattern, map);
+                map.source_text(replacement);
+                Self::rebase_word(replacement_word_ast, map);
             }
             ParameterOp::UseDefault
             | ParameterOp::AssignDefault
@@ -1609,72 +1620,72 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn rebase_conditional_expr(expr: &mut ConditionalExpr, base: Position) {
+    pub(super) fn rebase_conditional_expr<M: SpanMap>(expr: &mut ConditionalExpr, map: M) {
         match expr {
             ConditionalExpr::Binary(binary) => {
-                binary.op_span = binary.op_span.rebased(base);
-                Self::rebase_conditional_expr(&mut binary.left, base);
-                Self::rebase_conditional_expr(&mut binary.right, base);
+                binary.op_span = map.span(binary.op_span);
+                Self::rebase_conditional_expr(&mut binary.left, map);
+                Self::rebase_conditional_expr(&mut binary.right, map);
             }
             ConditionalExpr::Unary(unary) => {
-                unary.op_span = unary.op_span.rebased(base);
-                Self::rebase_conditional_expr(&mut unary.expr, base);
+                unary.op_span = map.span(unary.op_span);
+                Self::rebase_conditional_expr(&mut unary.expr, map);
             }
             ConditionalExpr::Parenthesized(paren) => {
-                paren.left_paren_span = paren.left_paren_span.rebased(base);
-                paren.right_paren_span = paren.right_paren_span.rebased(base);
-                Self::rebase_conditional_expr(&mut paren.expr, base);
+                paren.left_paren_span = map.span(paren.left_paren_span);
+                paren.right_paren_span = map.span(paren.right_paren_span);
+                Self::rebase_conditional_expr(&mut paren.expr, map);
             }
             ConditionalExpr::Word(word) | ConditionalExpr::Regex(word) => {
-                Self::rebase_word(word, base);
+                Self::rebase_word(word, map);
             }
-            ConditionalExpr::Pattern(pattern) => Self::rebase_pattern(pattern, base),
-            ConditionalExpr::VarRef(var_ref) => Self::rebase_var_ref(var_ref, base),
+            ConditionalExpr::Pattern(pattern) => Self::rebase_pattern(pattern, map),
+            ConditionalExpr::VarRef(var_ref) => Self::rebase_var_ref(var_ref, map),
             ConditionalExpr::Module(module) => {
-                module.span = module.span.rebased(base);
-                Self::rebase_word(&mut module.name, base);
-                Self::rebase_words(&mut module.operands, base);
+                module.span = map.span(module.span);
+                Self::rebase_word(&mut module.name, map);
+                Self::rebase_words(&mut module.operands, map);
             }
         }
     }
 
-    pub(super) fn rebase_arithmetic_expr(expr: &mut ArithmeticExprNode, base: Position) {
-        expr.span = expr.span.rebased(base);
+    pub(super) fn rebase_arithmetic_expr<M: SpanMap>(expr: &mut ArithmeticExprNode, map: M) {
+        expr.span = map.span(expr.span);
         match &mut expr.kind {
-            ArithmeticExpr::Number(text) => text.rebased(base),
+            ArithmeticExpr::Number(text) => map.source_text(text),
             ArithmeticExpr::Variable(_) => {}
-            ArithmeticExpr::Indexed { index, .. } => Self::rebase_arithmetic_expr(index, base),
-            ArithmeticExpr::ShellWord(word) => Self::rebase_word(word, base),
+            ArithmeticExpr::Indexed { index, .. } => Self::rebase_arithmetic_expr(index, map),
+            ArithmeticExpr::ShellWord(word) => Self::rebase_word(word, map),
             ArithmeticExpr::Parenthesized { expression } => {
-                Self::rebase_arithmetic_expr(expression, base)
+                Self::rebase_arithmetic_expr(expression, map)
             }
             ArithmeticExpr::Unary { expr, .. } | ArithmeticExpr::Postfix { expr, .. } => {
-                Self::rebase_arithmetic_expr(expr, base)
+                Self::rebase_arithmetic_expr(expr, map)
             }
             ArithmeticExpr::Binary { left, right, .. } => {
-                Self::rebase_arithmetic_expr(left, base);
-                Self::rebase_arithmetic_expr(right, base);
+                Self::rebase_arithmetic_expr(left, map);
+                Self::rebase_arithmetic_expr(right, map);
             }
             ArithmeticExpr::Conditional {
                 condition,
                 then_expr,
                 else_expr,
             } => {
-                Self::rebase_arithmetic_expr(condition, base);
-                Self::rebase_arithmetic_expr(then_expr, base);
-                Self::rebase_arithmetic_expr(else_expr, base);
+                Self::rebase_arithmetic_expr(condition, map);
+                Self::rebase_arithmetic_expr(then_expr, map);
+                Self::rebase_arithmetic_expr(else_expr, map);
             }
             ArithmeticExpr::Assignment { target, value, .. } => {
-                Self::rebase_arithmetic_lvalue(target, base);
-                Self::rebase_arithmetic_expr(value, base);
+                Self::rebase_arithmetic_lvalue(target, map);
+                Self::rebase_arithmetic_expr(value, map);
             }
         }
     }
 
-    pub(super) fn rebase_arithmetic_lvalue(target: &mut ArithmeticLvalue, base: Position) {
+    pub(super) fn rebase_arithmetic_lvalue<M: SpanMap>(target: &mut ArithmeticLvalue, map: M) {
         match target {
             ArithmeticLvalue::Variable(_) => {}
-            ArithmeticLvalue::Indexed { index, .. } => Self::rebase_arithmetic_expr(index, base),
+            ArithmeticLvalue::Indexed { index, .. } => Self::rebase_arithmetic_expr(index, map),
         }
     }
 }

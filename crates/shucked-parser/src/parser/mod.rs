@@ -4,6 +4,7 @@
 //! recovery diagnostics and lightweight syntax facts needed by downstream tooling.
 #![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
+mod alias_spans;
 mod arithmetic;
 mod brace_syntax;
 mod commands;
@@ -42,6 +43,7 @@ pub use profile::{ShellDialect, ShellProfile};
 pub use result::{ParseDiagnostic, ParseResult, ParseStatus, SyntaxFacts, ZshCaseGroupPart};
 pub use zsh_options::{OptionValue, ZshEmulationMode, ZshOptionState};
 
+use alias_spans::*;
 use keywords::*;
 use memchr::{memchr, memchr2, memchr3};
 pub use parser_state::Parser;

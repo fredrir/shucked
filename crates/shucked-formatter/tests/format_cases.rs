@@ -1559,6 +1559,22 @@ bash_unchanged_ast_cases! {
         "shopt -s expand_aliases\nalias die='EXIT=$? LINE=$LINENO error_exit'\ndie \"A problem occured.\"\n";
     preserves_alias_expanded_commands_before_case_terminators:
         "shopt -s expand_aliases\nalias die='EXIT=$? LINE=$LINENO error_exit'\ncase $CLASS in\n*) false || die \"Invalid storage class.\" ;;\nesac\n";
+    preserves_group_opened_by_alias:
+        "shopt -s expand_aliases\nalias begin='{ echo a;'\nbegin echo b; }\necho next\n";
+    preserves_if_closed_by_alias:
+        "shopt -s expand_aliases\nalias fin='echo end; fi'\nif true; then fin\necho next\n";
+    preserves_if_keyword_from_alias:
+        "shopt -s expand_aliases\nalias th='then echo x;'\nif true; th echo y; fi\n";
+    preserves_statements_sharing_one_alias:
+        "shopt -s expand_aliases\nalias two='echo a; echo b'\ntwo x\necho c\n";
+    preserves_alias_redirects_and_declarations:
+        "shopt -s expand_aliases\nalias quiet='>/dev/null 2>&1 echo'\nalias dl='declare -a arr=(1 2) x=$y'\nquiet hi\ndl\n";
+}
+
+bash_format_ast_cases! {
+    formats_around_alias_commands_in_function_bodies:
+        "shopt -s expand_aliases\nalias lc='local v=$1'\nf() { lc; echo   \"$v\"; }\n"
+        => "shopt -s expand_aliases\nalias lc='local v=$1'\nf() {\n\tlc\n\techo \"$v\"\n}\n";
 }
 
 default_format_ast_cases! {
@@ -2459,6 +2475,25 @@ fn auto_dialect_honors_env_shebang() {
     assert!(matches!(
         split_error,
         FormatError::Parse { message, .. } if message.contains("[[ ]] conditionals")
+    ));
+}
+
+#[test]
+fn rejects_heredoc_closer_with_trailing_blanks() {
+    let error = format_source(
+        "#!/bin/bash\nx=$(cat <<EOF\nbody\nEOF \n)\necho   \"$x\"\n",
+        None,
+        &ShellFormatOptions::default(),
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        FormatError::Parse {
+            line: 4,
+            column: 4,
+            ..
+        }
     ));
 }
 

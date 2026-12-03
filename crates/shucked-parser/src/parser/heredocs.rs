@@ -78,6 +78,8 @@ impl<'a> Parser<'a> {
             })
             .flatten();
         let source_backed = alias_heredoc.is_none();
+        // Where the body text that comes from an open alias heredoc is replayed, and its length.
+        let mut alias_text = None;
         let heredoc = match alias_heredoc {
             Some(AliasHeredoc::Closed(heredoc)) => heredoc,
             Some(AliasHeredoc::Open {
@@ -88,6 +90,10 @@ impl<'a> Parser<'a> {
                 if self.dialect == ShellDialect::Zsh {
                     last_line.push(' ');
                 }
+                alias_text = self
+                    .alias_replays
+                    .last()
+                    .map(|replay| (replay.base, complete_lines.len() + last_line.len()));
                 self.lexer.read_heredoc_after_alias_text(
                     complete_lines,
                     last_line,
@@ -97,15 +103,43 @@ impl<'a> Parser<'a> {
             }
             None => self.lexer.read_heredoc(&delimiter_text, strip_tabs),
         };
-        let content_span = heredoc.content_span;
+        let mut content_span = heredoc.content_span;
         let raw_content = heredoc.content;
+        let alias_text = alias_text.map(|(base, len): (Position, usize)| {
+            // A closer on the joined line leaves only the complete alias lines in the body.
+            let len = len.min(raw_content.len());
+            let span = Span::from_positions(base, base.advanced_by(&raw_content[..len]));
+            content_span = Span::from_positions(span.start, content_span.end);
+            (span, len)
+        });
         let stripped_content = strip_tabs.then(|| Self::strip_heredoc_tabs(raw_content.clone()));
 
         let body = if quoted {
             HeredocBody::literal_with_span(stripped_content.unwrap_or(raw_content), content_span)
                 .with_source_backed(source_backed && !strip_tabs)
         } else {
-            let mut body = self.decode_heredoc_body_text(&raw_content, content_span, source_backed);
+            let mut body = match alias_text {
+                Some((alias_span, len)) => {
+                    let mut body =
+                        self.decode_heredoc_body_text(&raw_content[..len], alias_span, false);
+                    let input_span =
+                        Span::from_positions(heredoc.content_span.start, content_span.end);
+                    let mut rest =
+                        self.decode_heredoc_body_text(&raw_content[len..], input_span, false);
+                    // The body is not source backed as a whole, so its input parts own their text.
+                    let owning = SourceOwningRebase {
+                        base: Position::new(),
+                        source: self.input,
+                    };
+                    for part in &mut rest.parts {
+                        Self::rebase_heredoc_body_part(part, owning);
+                    }
+                    body.parts.extend(rest.parts);
+                    body.span = content_span;
+                    body
+                }
+                None => self.decode_heredoc_body_text(&raw_content, content_span, source_backed),
+            };
             if strip_tabs {
                 self.strip_tab_indentation_from_heredoc_body(&mut body);
                 body.source_backed = false;
@@ -123,11 +157,12 @@ impl<'a> Parser<'a> {
                 RedirectKind::HereDoc
             },
             operator_span,
-            span: token_span.merge(delimiter.span),
+            span: self.hull(token_span, delimiter.span),
             target: RedirectTarget::Heredoc(Box::new(Heredoc {
                 delimiter,
                 body,
                 terminated: heredoc.terminated,
+                closer_trailing_blanks: heredoc.closer_trailing_blanks,
             })),
         });
 

@@ -23,7 +23,13 @@ pub(super) fn stmt_verbatim_span_impl(stmt: &Stmt, source_map: &SourceMap<'_>) -
     if stmt.negated {
         span = merge_non_empty_span(stmt.span, span);
     }
-    non_empty_or_stmt_span(stmt, merge_stmt_background_span(stmt, span))
+    let span = non_empty_or_stmt_span(stmt, merge_stmt_background_span(stmt, span));
+    // Alias text supplies tokens the source scans above cannot find, so keep the whole statement.
+    if stmt_owns_alias_expansion(stmt, source_map.alias_expansions()) {
+        span.merge(stmt_span(stmt))
+    } else {
+        span
+    }
 }
 
 fn command_verbatim_span(command: &Command, source_map: &SourceMap<'_>) -> Span {

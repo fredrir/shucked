@@ -419,22 +419,19 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn advance_past_word(&mut self, word: &Word) {
-        let stop_after_synthetic = self
+        // An alias word is one replayed token, and its offsets overlap the tokens after it.
+        if self
             .current_token
             .as_ref()
-            .is_some_and(|token| token.flags.is_synthetic());
+            .is_some_and(|token| token.flags.is_synthetic())
+        {
+            self.advance();
+            return;
+        }
         while self.current_token.is_some()
             && self.current_span.start.offset() < word.span.end.offset()
         {
             self.advance();
-            if stop_after_synthetic
-                && self
-                    .current_token
-                    .as_ref()
-                    .is_none_or(|token| !token.flags.is_synthetic())
-            {
-                break;
-            }
         }
     }
 

@@ -343,14 +343,27 @@ impl<'a> Parser<'a> {
 
         while cursor.offset() < self.input.len() {
             let rest = &self.input[cursor.offset()..];
-            if !in_single
+            let at_top_level = !in_single
                 && !in_double
                 && !in_backtick
                 && !escaped
                 && paren_depth == 0
-                && brace_depth == 0
-                && bracket_depth == 0
-            {
+                && brace_depth == 0;
+            // `<` and `>` end an operand unless they open a process substitution or a zsh range.
+            if at_top_level && rest.starts_with(['<', '>']) && !rest[1..].starts_with('(') {
+                let range_len = (self.dialect == ShellDialect::Zsh)
+                    .then(|| lexer::zsh_numeric_range_prefix_len(rest))
+                    .flatten();
+                let Some(range_len) = range_len else {
+                    break;
+                };
+                text.push_str(&rest[..range_len]);
+                cursor = cursor.advanced_by(&rest[..range_len]);
+                prev_char = Some('>');
+                bracket_set_start = false;
+                continue;
+            }
+            if at_top_level && bracket_depth == 0 {
                 if rest.starts_with("]]")
                     || rest.starts_with("&&")
                     || rest.starts_with("||")
@@ -645,6 +658,13 @@ impl<'a> Parser<'a> {
             return Ok(word);
         }
 
+        if matches!(
+            self.current_token_kind,
+            Some(TokenKind::ProcessSubIn | TokenKind::ProcessSubOut)
+        ) {
+            return self.expect_word();
+        }
+
         let mut first_word: Option<Word> = None;
         let mut parts = Vec::new();
         let mut start = None;
@@ -655,6 +675,13 @@ impl<'a> Parser<'a> {
 
         loop {
             self.skip_conditional_newlines();
+
+            if paren_depth == 0 && self.current_token_kind.is_some_and(Self::is_redirect_kind) {
+                return Err(self.error(format!(
+                    "unexpected '{}' in conditional operand",
+                    self.current_span.slice(self.input)
+                )));
+            }
 
             match self.current_token_kind {
                 Some(TokenKind::DoubleRightBracket) => break,
@@ -911,8 +938,15 @@ impl<'a> Parser<'a> {
         &mut self,
         right_paren_span: Span,
     ) -> Result<CompoundCommand> {
+        self.parse_arithmetic_command_spanning(self.current_span, right_paren_span)
+    }
+
+    fn parse_arithmetic_command_spanning(
+        &mut self,
+        left_paren_span: Span,
+        right_paren_span: Span,
+    ) -> Result<CompoundCommand> {
         self.ensure_arithmetic_command()?;
-        let left_paren_span = self.current_span;
         while self.current_token.is_some()
             && self.current_span.start.offset() < right_paren_span.end.offset()
         {
@@ -947,8 +981,37 @@ impl<'a> Parser<'a> {
         self.parse_subshell()
     }
 
+    /// bash also reads `(`, line continuations and `(` as `((`; zsh needs the parens adjacent.
+    pub(super) fn parse_left_paren_command(&mut self) -> Result<CompoundCommand> {
+        if let Some(left_paren_span) = self.double_left_paren_across_continuations()
+            && let Some(right_paren_span) = self.scan_double_paren_arithmetic_close(left_paren_span)
+        {
+            return self.parse_arithmetic_command_spanning(left_paren_span, right_paren_span);
+        }
+        self.parse_subshell()
+    }
+
+    fn double_left_paren_across_continuations(&self) -> Option<Span> {
+        if self.dialect == ShellDialect::Zsh
+            || !self.dialect.features().arithmetic_command
+            || self.current_span.slice(self.input) != "("
+        {
+            return None;
+        }
+        let rest = &self.input[self.current_span.end.offset()..];
+        let joined = rest.len() - rest.trim_start_matches("\\\n").len();
+        (joined > 0 && rest[joined..].starts_with('(')).then(|| {
+            Span::from_positions(
+                self.current_span.start,
+                self.current_span.end.advanced_by(&rest[..=joined]),
+            )
+        })
+    }
+
     pub(super) fn scan_double_paren_arithmetic_close(&self, left_paren_span: Span) -> Option<Span> {
         let single_quotes_quote = self.dialect != ShellDialect::Zsh;
+        // zsh reads a `${...}` here whole; bash counts the parens inside it.
+        let skips_parameter_bodies = self.dialect == ShellDialect::Zsh;
         let mut cursor = left_paren_span.end;
         let mut depth = 0_usize;
         let mut in_single = false;
@@ -983,6 +1046,14 @@ impl<'a> Parser<'a> {
                 '"' if !in_backtick => in_double = !in_double,
                 '`' if !in_double => in_backtick = !in_backtick,
                 '(' if !in_double && !in_backtick => depth += 1,
+                '$' if skips_parameter_bodies
+                    && !in_double
+                    && !in_backtick
+                    && rest[1..].starts_with('{') =>
+                {
+                    let mut chars = rest[1..].chars().peekable();
+                    Self::consume_braced_parameter_body(&mut chars, &mut cursor, None);
+                }
                 _ => {}
             }
         }
