@@ -40,7 +40,11 @@ impl<'a> Parser<'a> {
     /// Check if a word cannot start a command
     pub(super) fn is_non_command_keyword(&self, keyword: Keyword) -> bool {
         NON_COMMAND_KEYWORDS.contains(keyword)
-            || (keyword == Keyword::End && self.dialect == ShellDialect::Zsh)
+            || match keyword {
+                Keyword::In => self.dialect != ShellDialect::Zsh,
+                Keyword::End => self.dialect == ShellDialect::Zsh,
+                _ => false,
+            }
     }
 
     /// Check if current token is a specific keyword

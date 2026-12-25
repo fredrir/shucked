@@ -117,5 +117,5 @@ pub(super) const REDIRECT_TOKENS: TokenSet = token_set![
     TokenKind::RedirectFdReadWrite,
 ];
 pub(super) const NON_COMMAND_KEYWORDS: KeywordSet =
-    keyword_set![Then, Else, Elif, Fi, Do, Done, Esac, In, Always];
+    keyword_set![Then, Else, Elif, Fi, Do, Done, Esac];
 pub(super) const IF_BODY_TERMINATORS: KeywordSet = keyword_set![Elif, Else, Fi];

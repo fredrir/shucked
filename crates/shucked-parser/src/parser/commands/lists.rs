@@ -549,6 +549,7 @@ impl<'a> Parser<'a> {
                 return self.parse_compound_with_redirects(|s| s.parse_coproc());
             }
             Some(Keyword::Function) => return self.parse_function_keyword().map(Some),
+            Some(keyword) if self.is_non_command_keyword(keyword) => return Ok(None),
             _ => {}
         }
 
@@ -572,10 +573,7 @@ impl<'a> Parser<'a> {
                 if !is_assignment {
                     return self.parse_function_posix().map(Some);
                 }
-            } else if self.dialect != ShellDialect::Zsh
-                && !is_assignment
-                && self.current_keyword().is_none()
-            {
+            } else if self.dialect != ShellDialect::Zsh && !is_assignment {
                 // bash reads a lone command word followed by `(` as a function definition.
                 self.advance();
                 self.advance();

@@ -1219,3 +1219,171 @@ fn test_parse_zsh_eval_string_before_dynamic_function_definition_at_top_level() 
         _ => panic!("expected third statement to be a function definition"),
     };
 }
+
+#[test]
+fn test_one_line_if_else_followed_by_anonymous_function_does_not_treat_else_as_function_name() {
+    for input in [
+        "if a; then x; else () { y }; z; fi\n",
+        "if a; then x; else() { y }; z; fi\n",
+        "if a; then x; else () { y; }; z; fi\n",
+        "if a; then x; else () y; z; fi\n",
+    ] {
+        let script = Parser::with_dialect(input, ShellDialect::Zsh)
+            .parse()
+            .unwrap()
+            .file;
+        assert_eq!(script.body.len(), 1, "{input:?}");
+        let (compound, _) = expect_compound(&script.body[0]);
+        let AstCompoundCommand::If(command) = compound else {
+            panic!("expected if command for {input:?}");
+        };
+        assert_eq!(command.condition.len(), 1, "{input:?}");
+        assert_eq!(expect_simple(&command.condition[0]).name.render(input), "a");
+        assert_eq!(command.then_branch.len(), 1, "{input:?}");
+        assert_eq!(
+            expect_simple(&command.then_branch[0]).name.render(input),
+            "x"
+        );
+        let else_branch = command
+            .else_branch
+            .as_ref()
+            .expect("expected else branch, not a function named else");
+        assert_eq!(else_branch.len(), 2, "{input:?}");
+        let anon = expect_anonymous_function(&else_branch[0]);
+        assert!(!anon.uses_function_keyword());
+        assert_eq!(expect_simple(&else_branch[1]).name.render(input), "z");
+
+        for dialect in [ShellDialect::Posix, ShellDialect::Mksh, ShellDialect::Bash] {
+            assert!(
+                Parser::with_dialect(input, dialect).parse().is_err(),
+                "expected {dialect:?} to reject {input:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_non_command_keywords_before_parens_are_not_parsed_as_posix_functions() {
+    for input in [
+        "if a; then () { y }; fi\n",
+        "if a; then() { y }; fi\n",
+        "if a; then x; elif () { y }; then z; fi\n",
+        "if a; then x; elif() { y }; then z; fi\n",
+        "while a; do () { y }; done\n",
+        "until a; do () { y }; done\n",
+        "for i in a; do () { y }; done\n",
+        "if a; then x; else ( ); z; fi\n",
+    ] {
+        let output = Parser::with_dialect(input, ShellDialect::Zsh).parse();
+        assert!(
+            output.is_ok(),
+            "expected zsh to accept {input:?}: {:?}",
+            output.diagnostics
+        );
+        for dialect in [ShellDialect::Posix, ShellDialect::Mksh, ShellDialect::Bash] {
+            assert!(
+                Parser::with_dialect(input, dialect).parse().is_err(),
+                "expected {dialect:?} to reject {input:?}"
+            );
+        }
+    }
+
+    for input in [
+        "if a; then x; fi () { y; }\n",
+        "while a; do x; done () { y; }\n",
+        "for i in a; do x; done () { y; }\n",
+        "case x in a) y; esac () { z; }\n",
+        "if a; then x; else ( ) { y }; z; fi\n",
+        "then () { :; }\n",
+        "else () { :; }\n",
+        "elif () { :; }\n",
+        "fi () { :; }\n",
+        "do () { :; }\n",
+        "done () { :; }\n",
+        "esac () { :; }\n",
+    ] {
+        for dialect in [
+            ShellDialect::Posix,
+            ShellDialect::Mksh,
+            ShellDialect::Bash,
+            ShellDialect::Zsh,
+        ] {
+            assert!(
+                Parser::with_dialect(input, dialect).parse().is_err(),
+                "expected {dialect:?} to reject {input:?}"
+            );
+        }
+    }
+
+    for input in ["foreach x (a); y; end () { z }\n", "end () { :; }\n"] {
+        assert!(
+            Parser::with_dialect(input, ShellDialect::Zsh)
+                .parse()
+                .is_err(),
+            "expected zsh to reject {input:?}"
+        );
+    }
+
+    for dialect in [ShellDialect::Posix, ShellDialect::Mksh, ShellDialect::Bash] {
+        assert!(
+            Parser::with_dialect("in () { :; }\n", dialect)
+                .parse()
+                .is_err(),
+            "expected {dialect:?} to reject `in ()`"
+        );
+        let script = Parser::with_dialect("end () { :; }\n", dialect)
+            .parse()
+            .unwrap()
+            .file;
+        assert_eq!(
+            expect_function(&script.body[0])
+                .static_names()
+                .next()
+                .map(Name::as_str),
+            Some("end")
+        );
+    }
+
+    let in_fn = Parser::with_dialect("in () { :; }\n", ShellDialect::Zsh)
+        .parse()
+        .unwrap()
+        .file;
+    assert_eq!(
+        expect_function(&in_fn.body[0])
+            .static_names()
+            .next()
+            .map(Name::as_str),
+        Some("in")
+    );
+
+    for dialect in [
+        ShellDialect::Posix,
+        ShellDialect::Mksh,
+        ShellDialect::Bash,
+        ShellDialect::Zsh,
+    ] {
+        let always_fn = Parser::with_dialect("always () { :; }\n", dialect)
+            .parse()
+            .unwrap()
+            .file;
+        assert_eq!(
+            expect_function(&always_fn.body[0])
+                .static_names()
+                .next()
+                .map(Name::as_str),
+            Some("always")
+        );
+
+        let kw_else_fn = Parser::with_dialect("function else() { :; }\n", dialect)
+            .parse()
+            .unwrap()
+            .file;
+        assert_eq!(
+            expect_function(&kw_else_fn.body[0])
+                .static_names()
+                .next()
+                .map(Name::as_str),
+            Some("else")
+        );
+    }
+}
