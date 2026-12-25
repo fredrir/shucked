@@ -538,13 +538,7 @@ impl<'a> Parser<'a> {
             SubscriptInterpretation::Contextual,
         )?;
 
-        let end = end.offset();
-        while self.current_token.is_some() && self.current_span.start.offset() < end {
-            if self.current_span.end.offset() > end && self.relex_from_source_offset(end) {
-                break;
-            }
-            self.advance();
-        }
+        self.advance_to_source_offset(end.offset());
 
         Some(assignment)
     }

@@ -196,15 +196,7 @@ impl<'a> Parser<'a> {
 
         self.lexer
             .mark_pattern_text_until(delimiter_span.start.offset());
-        let delimiter_end = delimiter_span.end.offset();
-        while self.current_token.is_some() && self.current_span.start.offset() < delimiter_end {
-            if self.current_span.end.offset() > delimiter_end
-                && self.relex_from_source_offset(delimiter_end)
-            {
-                break;
-            }
-            self.advance();
-        }
+        self.advance_to_source_offset(delimiter_span.end.offset());
 
         Ok(patterns)
     }

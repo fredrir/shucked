@@ -154,8 +154,9 @@ impl<'a> Parser<'a> {
         let body_end = self.current_span.start;
         let right_paren_span = if self.at(TokenKind::DoubleRightParen) {
             // `))` at end of nested subshells: consume as single `)`, leave `)` for parent
-            self.set_current_kind(TokenKind::RightParen, self.current_span);
-            self.current_span.leading_keyword(")")
+            let (first_span, second_span) = Self::split_double_right_paren(self.current_span);
+            self.set_current_kind(TokenKind::RightParen, second_span);
+            first_span
         } else if !self.at(TokenKind::RightParen) {
             self.pop_depth();
             return Err(Error::parse("expected ')' to close subshell".to_string()));

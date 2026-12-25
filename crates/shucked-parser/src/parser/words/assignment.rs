@@ -123,11 +123,7 @@ impl<'a> Parser<'a> {
         if let Some(closing_span) = self.scan_compound_array_close(open_paren_span) {
             let inner =
                 self.input[open_paren_span.end.offset()..closing_span.start.offset()].to_string();
-            while self.current_token.is_some()
-                && self.current_span.start.offset() < closing_span.end.offset()
-            {
-                self.advance();
-            }
+            self.advance_to_source_offset(closing_span.end.offset());
 
             let mut array =
                 self.parse_array_expr_from_text(&inner, open_paren_span.end, explicit_kind);
@@ -154,6 +150,13 @@ impl<'a> Parser<'a> {
                 Some(TokenKind::RightParen) => {
                     closing_span = self.current_span;
                     self.advance();
+                    break;
+                }
+                Some(TokenKind::DoubleRightParen) => {
+                    let (first_span, second_span) =
+                        Self::split_double_right_paren(self.current_span);
+                    closing_span = first_span;
+                    self.set_current_kind(TokenKind::RightParen, second_span);
                     break;
                 }
                 Some(kind) if kind.is_word_like() => {
@@ -1006,17 +1009,19 @@ impl<'a> Parser<'a> {
         saved_w: &str,
         saved_span: Span,
     ) -> Result<Option<Word>> {
+        if self.dialect == ShellDialect::Zsh
+            && self.at(TokenKind::DoubleLeftParen)
+            && self.current_span.start == saved_span.end
+        {
+            self.split_current_token_head(TokenKind::LeftParen, "(");
+        }
         if !self.at(TokenKind::LeftParen) {
             return Ok(None);
         }
 
         let open_paren_span = self.current_span;
         if let Some(closing_span) = self.scan_compound_array_close(open_paren_span) {
-            while self.current_token.is_some()
-                && self.current_span.start.offset() < closing_span.end.offset()
-            {
-                self.advance();
-            }
+            self.advance_to_source_offset(closing_span.end.offset());
             let end = self
                 .take_bash_glued_compound_suffix(closing_span)
                 .unwrap_or(closing_span.end);
@@ -1037,6 +1042,13 @@ impl<'a> Parser<'a> {
                 Some(TokenKind::RightParen) => {
                     closing_span = self.current_span;
                     self.advance();
+                    break;
+                }
+                Some(TokenKind::DoubleRightParen) => {
+                    let (first_span, second_span) =
+                        Self::split_double_right_paren(self.current_span);
+                    closing_span = first_span;
+                    self.set_current_kind(TokenKind::RightParen, second_span);
                     break;
                 }
                 Some(kind) if kind.is_word_like() => {

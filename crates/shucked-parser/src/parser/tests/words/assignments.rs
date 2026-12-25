@@ -1745,3 +1745,93 @@ fn test_parse_declaration_name_operand_preserves_nested_arithmetic_subscript() {
     let subscript = expect_subscript(name, input, "$((0))");
     assert!(subscript.arithmetic_ast.is_some());
 }
+
+#[test]
+fn test_subshell_ending_in_array_assignment_splits_double_right_paren() {
+    for input in ["(a=(q)); seen=sub\n", "(a=(q))\nseen=sub\n"] {
+        for dialect in [
+            ShellDialect::Posix,
+            ShellDialect::Mksh,
+            ShellDialect::Bash,
+            ShellDialect::Zsh,
+        ] {
+            let script = Parser::with_dialect(input, dialect).parse().unwrap().file;
+            assert_eq!(script.body.len(), 2, "{dialect:?} {input:?}");
+
+            let (compound, redirects) = expect_compound(&script.body[0]);
+            assert!(redirects.is_empty());
+            let AstCompoundCommand::Subshell(SubshellCommand { body, span }) = compound else {
+                panic!("expected subshell for {dialect:?} {input:?}");
+            };
+            assert_eq!(span.slice(input), "(a=(q))");
+            assert_eq!(body.len(), 1);
+            let assign_cmd = expect_simple(&body[0]);
+            assert_eq!(assign_cmd.assignments.len(), 1);
+            assert_eq!(assign_cmd.assignments[0].target.name, "a");
+            assert_eq!(assign_cmd.assignments[0].span.slice(input), "a=(q)");
+            let AssignmentValue::Compound(array) = &assign_cmd.assignments[0].value else {
+                panic!("expected compound array assignment");
+            };
+            assert_eq!(array.elements.len(), 1);
+            assert_eq!(array.span.slice(input), "(q)");
+
+            let next = expect_simple(&script.body[1]);
+            assert_eq!(next.assignments.len(), 1);
+            assert_eq!(next.assignments[0].target.name, "seen");
+            assert_eq!(next.assignments[0].span.slice(input), "seen=sub");
+        }
+    }
+}
+
+#[test]
+fn test_nested_parens_closing_arrays_declarations_arithmetic_and_zsh_globs() {
+    for input in [
+        "(a=()); seen=sub\n",
+        "(local a=(q)); seen=sub\n",
+        "(declare -a a=(q)); seen=sub\n",
+        "(a=(q) b=(r)); seen=sub\n",
+        "( (a=(q))); seen=sub\n",
+        "( ( (a=(q)))); seen=sub\n",
+        "((a=(q)); seen=sub)\n",
+        "f() (a=(q))\nseen=sub\n",
+        "(a=(q))# comment\nseen=sub\n",
+        "(a=($((1+2)))); seen=sub\n",
+        "(a=($(echo hi))); seen=sub\n",
+        "( (((1)))); echo ok\n",
+    ] {
+        for dialect in [ShellDialect::Bash, ShellDialect::Zsh] {
+            let output = Parser::with_dialect(input, dialect).parse();
+            assert!(
+                output.is_ok(),
+                "expected {dialect:?} to parse {input:?}: {:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    for input in [
+        "(a=(*(N))); seen=sub\n",
+        "(local a=((x|y))); seen=sub\n",
+        "(echo (#i)a(b)); echo ok\n",
+        "for x ( (a|b)) echo $x\n",
+    ] {
+        let output = Parser::with_dialect(input, ShellDialect::Zsh).parse();
+        assert!(
+            output.is_ok(),
+            "expected zsh to parse {input:?}: {:?}",
+            output.diagnostics
+        );
+    }
+
+    let nested = "( (echo hi))\n";
+    let script = Parser::new(nested).parse().unwrap().file;
+    let (AstCompoundCommand::Subshell(outer), _) = expect_compound(&script.body[0]) else {
+        panic!("expected outer subshell");
+    };
+    assert_eq!(outer.span.slice(nested), "( (echo hi))");
+    assert_eq!(outer.body.span.slice(nested), "(echo hi)");
+    let (AstCompoundCommand::Subshell(inner), _) = expect_compound(&outer.body[0]) else {
+        panic!("expected inner subshell");
+    };
+    assert_eq!(inner.span.slice(nested), "(echo hi)");
+}

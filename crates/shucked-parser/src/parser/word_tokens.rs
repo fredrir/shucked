@@ -428,9 +428,13 @@ impl<'a> Parser<'a> {
             self.advance();
             return;
         }
-        while self.current_token.is_some()
-            && self.current_span.start.offset() < word.span.end.offset()
-        {
+        let end = word.span.end.offset();
+        while self.current_token.is_some() && self.current_span.start.offset() < end {
+            if self.current_span.end.offset() > end && self.at(TokenKind::DoubleRightParen) {
+                let (_, second_span) = Self::split_double_right_paren(self.current_span);
+                self.set_current_kind(TokenKind::RightParen, second_span);
+                break;
+            }
             self.advance();
         }
     }

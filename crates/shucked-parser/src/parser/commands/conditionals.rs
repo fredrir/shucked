@@ -947,11 +947,7 @@ impl<'a> Parser<'a> {
         right_paren_span: Span,
     ) -> Result<CompoundCommand> {
         self.ensure_arithmetic_command()?;
-        while self.current_token.is_some()
-            && self.current_span.start.offset() < right_paren_span.end.offset()
-        {
-            self.advance();
-        }
+        self.advance_to_source_offset(right_paren_span.end.offset());
 
         let expr_span = Self::optional_span(left_paren_span.end, right_paren_span.start);
         let expr_ast = self

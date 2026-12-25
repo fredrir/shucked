@@ -65,6 +65,23 @@ impl<'a> Parser<'a> {
         true
     }
 
+    /// Advances the token cursor to `end`, splitting a straddling `))` or re-lexing from `end`.
+    pub(in crate::parser) fn advance_to_source_offset(&mut self, end: usize) {
+        while self.current_token.is_some() && self.current_span.start.offset() < end {
+            if self.current_span.end.offset() > end {
+                if self.at(TokenKind::DoubleRightParen) {
+                    let (_, second_span) = Self::split_double_right_paren(self.current_span);
+                    self.set_current_kind(TokenKind::RightParen, second_span);
+                    break;
+                }
+                if self.relex_from_source_offset(end) {
+                    break;
+                }
+            }
+            self.advance();
+        }
+    }
+
     pub(in crate::parser) fn lookahead_comes_from_lexer(&self) -> bool {
         self.synthetic_tokens.is_empty()
             && self.alias_replays.is_empty()
