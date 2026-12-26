@@ -1,9 +1,9 @@
-use anyhow::Error;
 use lsp_types as types;
 use shucked_ast::{
-    BraceGroupCommand, Command, CompoundCommand, Span, Stmt, StmtSeq, SubshellCommand, TextRange,
+    BraceGroupCommand, Command, CompoundCommand, Position, Span, Stmt, StmtSeq, SubshellCommand,
+    TextRange,
 };
-use shucked_formatter::FormattedSource;
+use shucked_formatter::{FormatError, FormattedSource};
 
 use crate::edit::RangeExt;
 use crate::session::{Client, DocumentSnapshot};
@@ -12,7 +12,7 @@ pub(crate) type FormatResponse = Option<Vec<types::TextEdit>>;
 
 pub(crate) fn format_document(
     snapshot: DocumentSnapshot,
-    _client: &Client,
+    client: &Client,
     _params: types::DocumentFormattingParams,
 ) -> crate::server::Result<FormatResponse> {
     if crate::handlers::commands::dialect(&snapshot) == "fish" {
@@ -27,15 +27,33 @@ pub(crate) fn format_document(
         return Ok(None);
     }
     if let Some(error) = snapshot.shuck_settings().format_dialect_error() {
-        return Err(Error::msg(error.to_owned()).into());
+        log_format_error(
+            client,
+            file_path.as_deref(),
+            query.file_url(),
+            types::MessageType::WARNING,
+            error,
+        );
+        return Ok(None);
     }
     let source = query.document().contents();
-    let formatted = shucked_formatter::format_source(
+    let formatted = match shucked_formatter::format_source(
         source,
         file_path.as_deref(),
         snapshot.shuck_settings().formatter(),
-    )
-    .map_err(Error::new)?;
+    ) {
+        Ok(formatted) => formatted,
+        Err(error) => {
+            log_format_error(
+                client,
+                file_path.as_deref(),
+                query.file_url(),
+                format_error_message_type(&error),
+                &error,
+            );
+            return Ok(None);
+        }
+    };
 
     Ok(Some(match formatted {
         FormattedSource::Unchanged => Vec::new(),
@@ -52,10 +70,14 @@ pub(crate) fn format_document(
 
 pub(crate) fn format_range(
     snapshot: DocumentSnapshot,
-    _client: &Client,
+    client: &Client,
     params: types::DocumentRangeFormattingParams,
 ) -> crate::server::Result<FormatResponse> {
-    let file_path = snapshot.query().file_path();
+    if crate::handlers::commands::dialect(&snapshot) == "fish" {
+        return Ok(None);
+    }
+    let query = snapshot.query();
+    let file_path = query.file_path();
     if snapshot
         .shuck_settings()
         .is_format_excluded(file_path.as_deref())
@@ -63,7 +85,14 @@ pub(crate) fn format_range(
         return Ok(None);
     }
     if let Some(error) = snapshot.shuck_settings().format_dialect_error() {
-        return Err(Error::msg(error.to_owned()).into());
+        log_format_error(
+            client,
+            file_path.as_deref(),
+            query.file_url(),
+            types::MessageType::WARNING,
+            error,
+        );
+        return Ok(None);
     }
     let Some(analysis) = snapshot.analysis() else {
         return Ok(None);
@@ -80,15 +109,24 @@ pub(crate) fn format_range(
     let statement_range = statement_span.to_range();
     let statement_source =
         &source[usize::from(statement_range.start())..usize::from(statement_range.end())];
-    let formatted = statement_without_final_line_break(
+    let formatted = match shucked_formatter::format_source(
         statement_source,
-        shucked_formatter::format_source(
-            statement_source,
-            file_path.as_deref(),
-            snapshot.shuck_settings().formatter(),
-        )
-        .map_err(Error::new)?,
-    );
+        file_path.as_deref(),
+        snapshot.shuck_settings().formatter(),
+    ) {
+        Ok(formatted) => statement_without_final_line_break(statement_source, formatted),
+        Err(error) => {
+            let adjusted = adjust_range_format_error(error, statement_span.start);
+            log_format_error(
+                client,
+                file_path.as_deref(),
+                query.file_url(),
+                format_error_message_type(&adjusted),
+                &adjusted,
+            );
+            return Ok(None);
+        }
+    };
 
     Ok(Some(format_response_for_range(
         source,
@@ -97,6 +135,53 @@ pub(crate) fn format_range(
         analysis.line_index(),
         snapshot.encoding(),
     )))
+}
+
+const fn format_error_message_type(error: &FormatError) -> types::MessageType {
+    match error {
+        FormatError::Parse { .. } => types::MessageType::WARNING,
+        FormatError::Internal(_) => types::MessageType::ERROR,
+    }
+}
+
+fn adjust_range_format_error(error: FormatError, statement_start: Position) -> FormatError {
+    match error {
+        FormatError::Parse {
+            message,
+            line,
+            column,
+        } if line > 0 => {
+            let adjusted_line = statement_start.line() + line - 1;
+            let adjusted_column = if line == 1 {
+                statement_start.column() + column.saturating_sub(1)
+            } else {
+                column
+            };
+            FormatError::Parse {
+                message,
+                line: adjusted_line,
+                column: adjusted_column,
+            }
+        }
+        other => other,
+    }
+}
+
+fn log_format_error(
+    client: &Client,
+    file_path: Option<&std::path::Path>,
+    file_url: &types::Url,
+    message_type: types::MessageType,
+    error: impl std::fmt::Display,
+) {
+    let target = file_path
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| file_url.to_string());
+    let message = format!("Failed to format {target}: {error}");
+    tracing::debug!("{message}");
+    if let Err(send_err) = client.log_message(&message, message_type) {
+        tracing::debug!("Failed to send format error log message to client: {send_err}");
+    }
 }
 
 fn format_response_for_range(
@@ -528,5 +613,235 @@ mod tests {
         assert_eq!(edits[0].range.start, types::Position::new(1, 0));
         assert_eq!(edits[0].range.end, types::Position::new(1, 4));
         assert_eq!(edits[0].new_text, "printf");
+    }
+
+    fn drain_notifications(
+        receiver: &channel::Receiver<lsp_server::Message>,
+    ) -> Vec<lsp_server::Notification> {
+        receiver
+            .try_iter()
+            .filter_map(|message| match message {
+                lsp_server::Message::Notification(notification) => Some(notification),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn document_formatting_logs_parse_error_and_returns_none() {
+        let tempdir = tempfile::tempdir().expect("workspace should be created");
+        std::fs::write(tempdir.path().join("shucked.toml"), "").expect("config should be written");
+        let (main_loop_sender, _main_loop_receiver) = channel::unbounded();
+        let (client_sender, client_receiver) = channel::unbounded();
+        let client = Client::new(main_loop_sender, client_sender);
+        let workspace_uri =
+            Url::from_file_path(tempdir.path()).expect("workspace path should convert to a URL");
+        let workspaces = Workspaces::new(vec![Workspace::default(workspace_uri)]);
+        let global = GlobalOptions::default().into_settings(client.clone());
+        let mut session = Session::new(
+            &ClientCapabilities::default(),
+            PositionEncoding::UTF16,
+            global,
+            &workspaces,
+            &client,
+        )
+        .expect("test session should initialize");
+
+        let uri = Url::from_file_path(tempdir.path().join("broken.sh"))
+            .expect("script path should convert to a URL");
+        session.open_text_document(
+            uri.clone(),
+            TextDocument::new("if true; then\necho broken\n".to_owned(), 1)
+                .with_language_id("shellscript"),
+        );
+        let snapshot = session
+            .take_snapshot(uri.clone())
+            .expect("test document should produce a snapshot");
+
+        let response = format_document(
+            snapshot,
+            &client,
+            types::DocumentFormattingParams {
+                text_document: types::TextDocumentIdentifier { uri },
+                options: types::FormattingOptions::default(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            },
+        )
+        .expect("parse error should not fail the LSP formatting request");
+        assert!(response.is_none());
+
+        let notifications = drain_notifications(&client_receiver);
+        assert!(
+            !notifications.iter().any(|n| n.method
+                == <types::notification::ShowMessage as types::notification::Notification>::METHOD),
+            "formatting parse errors must not send window/showMessage"
+        );
+        let log = notifications
+            .iter()
+            .find(|n| n.method == <types::notification::LogMessage as types::notification::Notification>::METHOD)
+            .expect("formatting parse error should send window/logMessage");
+        let params: types::LogMessageParams =
+            serde_json::from_value(log.params.clone()).expect("log params should deserialize");
+        assert_eq!(params.typ, types::MessageType::WARNING);
+        assert!(params.message.contains("broken.sh"), "{}", params.message);
+        assert!(
+            params.message.contains("parse error at line"),
+            "{}",
+            params.message
+        );
+    }
+
+    #[test]
+    fn document_and_range_formatting_log_dialect_error_and_returns_none() {
+        let tempdir = tempfile::tempdir().expect("workspace should be created");
+        std::fs::write(
+            tempdir.path().join(".shucked.toml"),
+            "[per-file-shell]\n'*' = 'bash'\n'dot_z*' = 'zsh'\n",
+        )
+        .expect("config should be written");
+        let (main_loop_sender, _main_loop_receiver) = channel::unbounded();
+        let (client_sender, client_receiver) = channel::unbounded();
+        let client = Client::new(main_loop_sender, client_sender);
+        let workspace_uri =
+            Url::from_file_path(tempdir.path()).expect("workspace path should convert to a URL");
+        let workspaces = Workspaces::new(vec![Workspace::default(workspace_uri)]);
+        let global = GlobalOptions::default().into_settings(client.clone());
+        let mut session = Session::new(
+            &ClientCapabilities::default(),
+            PositionEncoding::UTF16,
+            global,
+            &workspaces,
+            &client,
+        )
+        .expect("test session should initialize");
+
+        let uri = Url::from_file_path(tempdir.path().join("dot_zshenv"))
+            .expect("script path should convert to a URL");
+        session.open_text_document(
+            uri.clone(),
+            TextDocument::new("echo ok\n".to_owned(), 1).with_language_id("shellscript"),
+        );
+
+        let document_response = format_document(
+            session
+                .take_snapshot(uri.clone())
+                .expect("test document should produce a snapshot"),
+            &client,
+            types::DocumentFormattingParams {
+                text_document: types::TextDocumentIdentifier { uri: uri.clone() },
+                options: types::FormattingOptions::default(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            },
+        )
+        .expect("dialect error should not fail the LSP formatting request");
+        assert!(document_response.is_none());
+
+        let range_response = format_range(
+            session
+                .take_snapshot(uri.clone())
+                .expect("test document should produce a snapshot"),
+            &client,
+            types::DocumentRangeFormattingParams {
+                text_document: types::TextDocumentIdentifier { uri },
+                range: types::Range::new(types::Position::new(0, 0), types::Position::new(0, 7)),
+                options: types::FormattingOptions::default(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            },
+        )
+        .expect("dialect error should not fail the LSP range formatting request");
+        assert!(range_response.is_none());
+
+        let notifications = drain_notifications(&client_receiver);
+        assert!(
+            !notifications.iter().any(|n| n.method
+                == <types::notification::ShowMessage as types::notification::Notification>::METHOD),
+            "dialect errors must not send window/showMessage"
+        );
+        let logs: Vec<types::LogMessageParams> = notifications
+            .iter()
+            .filter(|n| n.method == <types::notification::LogMessage as types::notification::Notification>::METHOD)
+            .map(|n| serde_json::from_value(n.params.clone()).expect("log params should deserialize"))
+            .collect();
+        assert_eq!(logs.len(), 2);
+        for log in logs {
+            assert_eq!(log.typ, types::MessageType::WARNING);
+            assert!(
+                log.message.contains("conflicting per-file shell mappings"),
+                "{}",
+                log.message
+            );
+        }
+    }
+
+    #[test]
+    fn range_formatting_logs_parse_error_with_document_position_and_returns_none() {
+        let tempdir = tempfile::tempdir().expect("workspace should be created");
+        std::fs::write(tempdir.path().join("shucked.toml"), "").expect("config should be written");
+        let (main_loop_sender, _main_loop_receiver) = channel::unbounded();
+        let (client_sender, client_receiver) = channel::unbounded();
+        let client = Client::new(main_loop_sender, client_sender);
+        let workspace_uri =
+            Url::from_file_path(tempdir.path()).expect("workspace path should convert to a URL");
+        let workspaces = Workspaces::new(vec![Workspace::default(workspace_uri)]);
+        let global = GlobalOptions::default().into_settings(client.clone());
+        let mut session = Session::new(
+            &ClientCapabilities::default(),
+            PositionEncoding::UTF16,
+            global,
+            &workspaces,
+            &client,
+        )
+        .expect("test session should initialize");
+
+        let uri = Url::from_file_path(tempdir.path().join("range_broken.sh"))
+            .expect("script path should convert to a URL");
+        session.open_text_document(
+            uri.clone(),
+            TextDocument::new(
+                "echo ok\nif true; then\n  echo $(if true; then)\nfi\n".to_owned(),
+                1,
+            )
+            .with_language_id("shellscript"),
+        );
+        let snapshot = session
+            .take_snapshot(uri.clone())
+            .expect("test document should produce a snapshot");
+
+        let response = format_range(
+            snapshot,
+            &client,
+            types::DocumentRangeFormattingParams {
+                text_document: types::TextDocumentIdentifier { uri },
+                range: types::Range::new(types::Position::new(1, 0), types::Position::new(3, 2)),
+                options: types::FormattingOptions::default(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            },
+        )
+        .expect("range parse error should not fail the LSP range formatting request");
+        assert!(response.is_none());
+
+        let notifications = drain_notifications(&client_receiver);
+        assert!(
+            !notifications.iter().any(|n| n.method
+                == <types::notification::ShowMessage as types::notification::Notification>::METHOD),
+            "range formatting parse errors must not send window/showMessage"
+        );
+        let log = notifications
+            .iter()
+            .find(|n| n.method == <types::notification::LogMessage as types::notification::Notification>::METHOD)
+            .expect("range formatting parse error should send window/logMessage");
+        let params: types::LogMessageParams =
+            serde_json::from_value(log.params.clone()).expect("log params should deserialize");
+        assert_eq!(params.typ, types::MessageType::WARNING);
+        assert!(
+            params.message.contains("range_broken.sh"),
+            "{}",
+            params.message
+        );
+        assert!(
+            params.message.contains("parse error at line 3,"),
+            "{}",
+            params.message
+        );
     }
 }

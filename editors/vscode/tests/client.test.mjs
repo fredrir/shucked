@@ -5,12 +5,13 @@ import { configuration } from "./support/fake-vscode.mjs";
 
 const compiled = await bundle("client.ts", ["vscode-languageclient/node"]);
 
-function client({ trusted = true, now = () => 0 } = {}) {
+function client({ trusted = true, now = () => 0, baseLanguageClient } = {}) {
   const clock = { now };
   const FakeDate = class extends Date { static now() { return clock.now(); } };
+  const LanguageClient = baseLanguageClient ?? class {};
   return evaluate(compiled, {
     vscode: { workspace: { isTrusted: trusted } },
-    modules: { "vscode-languageclient/node": {} },
+    modules: { "vscode-languageclient/node": { LanguageClient } },
     globals: { Date: FakeDate },
   });
 }
@@ -65,4 +66,40 @@ test("resetting the tracker starts a fresh window", () => {
   for (let crash = 0; crash < 4; crash++) { tracker.recordCrash(); }
   tracker.reset();
   assert.equal(tracker.recordCrash().crashCount, 1);
+});
+
+test("formatting request failures suppress VS Code notifications while logging to output", () => {
+  const calls = [];
+  class FakeLanguageClient {
+    handleFailedRequest(type, token, error, defaultValue, showNotification = true, throwOnCancel = false) {
+      calls.push({ method: type.method, error, defaultValue, showNotification, throwOnCancel });
+      return defaultValue;
+    }
+  }
+  const { ShuckedLanguageClient } = client({ baseLanguageClient: FakeLanguageClient });
+  const instance = new ShuckedLanguageClient();
+  const parseError = new Error("parse error at line 2, column 1: expected 'fi'");
+
+  for (const method of [
+    "textDocument/formatting",
+    "textDocument/rangeFormatting",
+    "textDocument/rangesFormatting",
+    "textDocument/onTypeFormatting",
+  ]) {
+    assert.equal(instance.handleFailedRequest({ method }, undefined, parseError, null), null);
+  }
+  assert.equal(instance.handleFailedRequest({ method: "textDocument/hover" }, undefined, parseError, null), null);
+  assert.equal(instance.handleFailedRequest({ method: "textDocument/hover" }, undefined, parseError, null, false), null);
+
+  assert.deepEqual(
+    calls.map(entry => [entry.method, entry.showNotification]),
+    [
+      ["textDocument/formatting", false],
+      ["textDocument/rangeFormatting", false],
+      ["textDocument/rangesFormatting", false],
+      ["textDocument/onTypeFormatting", false],
+      ["textDocument/hover", true],
+      ["textDocument/hover", false],
+    ],
+  );
 });

@@ -8,6 +8,7 @@ import {
     LanguageClient,
     LanguageClientOptions,
     Message,
+    MessageSignature,
     ServerOptions,
     State,
 } from "vscode-languageclient/node";
@@ -167,6 +168,31 @@ export function getTracingOptions(
   };
 }
 
+const FORMATTING_REQUEST_METHODS = new Set([
+  "textDocument/formatting",
+  "textDocument/rangeFormatting",
+  "textDocument/rangesFormatting",
+  "textDocument/onTypeFormatting",
+]);
+
+/**
+ * LanguageClient subclass that keeps formatting request failures in the output
+ * channel without surfacing popup notifications in VS Code.
+ */
+export class ShuckedLanguageClient extends LanguageClient {
+  public override handleFailedRequest<T>(
+    type: MessageSignature,
+    token: vscode.CancellationToken | undefined,
+    error: unknown,
+    defaultValue: T,
+    showNotification?: boolean,
+    throwOnCancel?: boolean,
+  ): T {
+    const notify = FORMATTING_REQUEST_METHODS.has(type.method) ? false : showNotification;
+    return super.handleFailedRequest(type, token, error, defaultValue, notify, throwOnCancel);
+  }
+}
+
 /**
  * Manages the lifecycle of the Shucked LanguageClient.
  */
@@ -270,7 +296,7 @@ export class ClientManager implements vscode.Disposable {
       ),
     };
 
-    this.client = new LanguageClient(
+    this.client = new ShuckedLanguageClient(
       "shucked",
       "Shucked Language Server",
       serverOptions,
