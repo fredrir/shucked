@@ -12,9 +12,26 @@ fn test_zsh_array_comma_detection_ignores_subscript_ranges_and_glob_qualifiers()
   *.log(#q.om[1,3])
   ${expanded_path}*(N-*,N-/)
   "${dir}"/*(.om[1,3])
-  plain(group,with,commas)
-  a,b
   ${expanded_path}(N-*,N-/)
+  ${^fpath}(N-f:g+w:,-f:o+w:)
+  ${^fpath}(N-f:g+w:,-f:o+w:,^u0u${EUID})
+  "$dir"(N-f:g+w:,-f:o+w:)
+  /tmp(N-f:g+w:,-f:o+w:)
+  "$dir"(#qN-f:g+w:,-f:o+w:)
+  *(#qN-f:g+w:,-f:o+w:)(#q:t)
+  "$dir"(#qN-f:g+w:,-f:o+w:)(:t)
+  "$dir"(N-f:g+w:,-f:o+w::t)
+  "$dir"(N-f:g+w,o+w:)
+  "$dir"(Ne:'[[ -w $REPLY ]]':,-f:o+w:)
+  "$dir"(N+my_func,-f:o+w:)
+  "$dir"(N:s,a,b,)
+  x(foo,bar|baz)
+  plain(group,with,commas)
+  ${expanded_path}(group,with,commas)
+  foo(a,b)
+  foo($x,$y)
+  foo,bar(N.)
+  a,b
 )
 "#;
     let output = Parser::with_dialect(input, ShellDialect::Zsh)
@@ -40,9 +57,26 @@ fn test_zsh_array_comma_detection_ignores_subscript_ranges_and_glob_qualifiers()
         ("*.log(#q.om[1,3])", false),
         ("${expanded_path}*(N-*,N-/)", false),
         ("\"${dir}\"/*(.om[1,3])", false),
+        ("${expanded_path}(N-*,N-/)", false),
+        ("${^fpath}(N-f:g+w:,-f:o+w:)", false),
+        ("${^fpath}(N-f:g+w:,-f:o+w:,^u0u${EUID})", false),
+        ("\"$dir\"(N-f:g+w:,-f:o+w:)", false),
+        ("/tmp(N-f:g+w:,-f:o+w:)", false),
+        ("\"$dir\"(#qN-f:g+w:,-f:o+w:)", false),
+        ("*(#qN-f:g+w:,-f:o+w:)(#q:t)", false),
+        ("\"$dir\"(#qN-f:g+w:,-f:o+w:)(:t)", false),
+        ("\"$dir\"(N-f:g+w:,-f:o+w::t)", false),
+        ("\"$dir\"(N-f:g+w,o+w:)", false),
+        ("\"$dir\"(Ne:'[[ -w $REPLY ]]':,-f:o+w:)", false),
+        ("\"$dir\"(N+my_func,-f:o+w:)", false),
+        ("\"$dir\"(N:s,a,b,)", false),
+        ("x(foo,bar|baz)", false),
         ("plain(group,with,commas)", true),
+        ("${expanded_path}(group,with,commas)", true),
+        ("foo(a,b)", true),
+        ("foo($x,$y)", true),
+        ("foo,bar(N.)", true),
         ("a,b", true),
-        ("${expanded_path}(N-*,N-/)", true),
     ];
 
     assert_eq!(
@@ -63,6 +97,39 @@ fn test_zsh_array_comma_detection_ignores_subscript_ranges_and_glob_qualifiers()
             value.span.slice(input),
             value.word
         );
+    }
+}
+
+#[test]
+fn test_zsh_array_comma_detection_respects_no_bare_glob_qual() {
+    let input = "\
+setopt no_bare_glob_qual
+arr=(
+  \"$dir\"(N-f:g+w:,-f:o+w:)
+  \"$dir\"(#qN-f:g+w:,-f:o+w:)
+)
+";
+    let output = Parser::with_dialect(input, ShellDialect::Zsh)
+        .parse()
+        .unwrap();
+    let AstCommand::Simple(command) = &output.file.body[1].command else {
+        panic!("expected simple command");
+    };
+    let AssignmentValue::Compound(array) = &command.assignments[0].value else {
+        panic!("expected compound array assignment");
+    };
+
+    let expected = [
+        ("\"$dir\"(N-f:g+w:,-f:o+w:)", true),
+        ("\"$dir\"(#qN-f:g+w:,-f:o+w:)", false),
+    ];
+    assert_eq!(array.elements.len(), expected.len());
+    for (index, (expected_span, expected_comma)) in expected.into_iter().enumerate() {
+        let ArrayElem::Sequential(value) = &array.elements[index] else {
+            panic!("expected sequential element at index {index}");
+        };
+        assert_eq!(value.span.slice(input), expected_span);
+        assert_eq!(value.has_top_level_unquoted_comma(), expected_comma);
     }
 }
 

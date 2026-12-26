@@ -91,9 +91,13 @@ opts=(
 spinner=(a b c)
 spinner=($spinner[2,-1] $spinner[1])
 reply+=($_p9k__display_v[k,k+1])
-tmp=( ${expanded_path}*(N-*,N-/) )
+tmp=( ${expanded_path}*(N-*,N-/) ${expanded_path}(N-*,N-/) )
 files=( **/*(.om[1,3]) *.log(#q.om[1,3]) )
 parents=( ${(@)${:-{$#parts..1}}/(#m)*/$parent${(pj./.)parts[1,MATCH]}} )
+wdirs=( ${^fpath}(N-f:g+w:,-f:o+w:) \"$dir\"(N-f:g+w:,-f:o+w:,^u0u${EUID}) )
+chained=( *(#qN-f:g+w:,-f:o+w:)(#q:t) \"$dir\"(#qN-f:g+w:,-f:o+w:)(:t) )
+evals=( \"$dir\"(Ne:'[[ -w $REPLY ]]':,-f:o+w:) \"$dir\"(N+check_perm,-f:o+w:) )
+modes=( /tmp(N-f:g+w,o+w:) \"$dir\"(N:s,a,b,) )
 ";
         let diagnostics = test_snippet(
             source,
@@ -109,6 +113,7 @@ parents=( ${(@)${:-{$#parts..1}}/(#m)*/$parent${(pj./.)parts[1,MATCH]}} )
 #!/bin/bash
 spinner=($spinner[2,-1])
 files=(**/*(.om[1,3]))
+wdirs=(\"${dir}\"(N-f:g+w:,-f:o+w:))
 ";
         let diagnostics = test_snippet(source, &LinterSettings::for_rule(Rule::CommaArrayElements));
 
@@ -117,7 +122,11 @@ files=(**/*(.om[1,3]))
                 .iter()
                 .map(|diagnostic| diagnostic.span.slice(source))
                 .collect::<Vec<_>>(),
-            vec!["($spinner[2,-1])", "(**/*(.om[1,3]))"]
+            vec![
+                "($spinner[2,-1])",
+                "(**/*(.om[1,3]))",
+                "(\"${dir}\"(N-f:g+w:,-f:o+w:))",
+            ]
         );
     }
 
@@ -127,6 +136,8 @@ files=(**/*(.om[1,3]))
 #!/bin/zsh
 parts=(alpha,beta)
 values=(opt_-q,--quiet)
+bogus=(plain(group,with,commas))
+calls=(foo(a,b))
 typeset -A opts
 unset opts
 opts=(opt_-r,--reset)
@@ -141,7 +152,13 @@ opts=(opt_-r,--reset)
                 .iter()
                 .map(|diagnostic| diagnostic.span.slice(source))
                 .collect::<Vec<_>>(),
-            vec!["(alpha,beta)", "(opt_-q,--quiet)", "(opt_-r,--reset)"]
+            vec![
+                "(alpha,beta)",
+                "(opt_-q,--quiet)",
+                "(plain(group,with,commas))",
+                "(foo(a,b))",
+                "(opt_-r,--reset)",
+            ]
         );
     }
 }

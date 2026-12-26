@@ -106,7 +106,7 @@ impl<'a> Parser<'a> {
                 ',' if !in_single && !in_ansi_c_single && !in_double && !in_backtick => {
                     let comma_offset = word.span.start.offset() + index;
                     if !self.comma_is_brace_separator(word, comma_offset, was_escaped)
-                        && !self.comma_is_zsh_word_syntax(word, comma_offset)
+                        && !self.comma_is_zsh_word_syntax(raw, word, index, comma_offset)
                     {
                         return true;
                     }
@@ -536,7 +536,9 @@ impl<'a> Parser<'a> {
 
     pub(in crate::parser) fn comma_is_zsh_word_syntax(
         &self,
+        raw: &str,
         word: &Word,
+        relative_comma: usize,
         comma_offset: usize,
     ) -> bool {
         self.dialect == ShellDialect::Zsh
@@ -544,70 +546,11 @@ impl<'a> Parser<'a> {
                 .parts
                 .iter()
                 .any(|part| word_part_has_zsh_syntax_comma(&part.kind, comma_offset))
-                || self.comma_is_zsh_terminal_glob_group_syntax(word, comma_offset))
-    }
-
-    pub(in crate::parser) fn comma_is_zsh_terminal_glob_group_syntax(
-        &self,
-        word: &Word,
-        comma_offset: usize,
-    ) -> bool {
-        if comma_offset < word.span.start.offset() || word.span.end.offset() <= comma_offset {
-            return false;
-        }
-
-        let text = word.span.slice(self.input);
-        let relative_comma = comma_offset - word.span.start.offset();
-        let Some(group_start) = Self::enclosing_terminal_group_start(text, relative_comma) else {
-            return false;
-        };
-
-        Self::text_has_zsh_glob_syntax(&text[..group_start])
-    }
-
-    pub(in crate::parser) fn enclosing_terminal_group_start(
-        text: &str,
-        target: usize,
-    ) -> Option<usize> {
-        if !text.ends_with(')') || target >= text.len() {
-            return None;
-        }
-
-        let mut depth = 0usize;
-        let mut group_start = None;
-        for (index, ch) in text.char_indices().rev() {
-            match ch {
-                ')' => depth += 1,
-                '(' => {
-                    depth = depth.checked_sub(1)?;
-                    if depth == 0 {
-                        group_start = Some(index);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let group_start = group_start?;
-        (group_start < target && target < text.len() - ')'.len_utf8()).then_some(group_start)
-    }
-
-    pub(in crate::parser) fn text_has_zsh_glob_syntax(text: &str) -> bool {
-        let mut escaped = false;
-        for ch in text.chars() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            match ch {
-                '\\' => escaped = true,
-                '*' | '?' | '[' => return true,
-                _ => {}
-            }
-        }
-
-        false
+                || zsh_glob_qualifiers::comma_is_in_zsh_glob_group(
+                    raw,
+                    relative_comma,
+                    self.zsh_glob_parse_features_at(word.span.start.offset()),
+                ))
     }
 
     pub(in crate::parser) fn inside_unquoted_brace_group(

@@ -7,6 +7,7 @@ mod assignment;
 mod decode;
 mod expansion;
 mod pattern;
+mod zsh_glob_qualifiers;
 
 #[derive(Debug, Clone, Copy)]
 struct PatternCursor {
