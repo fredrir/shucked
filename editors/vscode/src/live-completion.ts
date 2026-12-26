@@ -14,14 +14,10 @@ export interface LiveCompletionParams {
   dialect: string; words: string[]; prefix: string;
 }
 export interface LiveCompletionResponse { candidates: { text: string; description: string; encoding?: "bashWord" }[]; partial: boolean; reason?: string; }
-/** The first frame a terminal's persistent helper (`shell-integration/live-helper.cjs`) sends. */
 export interface LiveHelperHello { kind: "liveHelper"; phase: "hello"; id: string; token: string; shell: string; pid: number; shellPid: number; signal: string; }
-/** Signals a hook may reserve for live requests; the helper sends the one the shell chose. */
 export const LIVE_SIGNALS = ["SIGUSR1", "SIGUSR2", "SIGWINCH"] as const;
 export type LiveSignal = typeof LIVE_SIGNALS[number];
-/** One helper frame: a result carries at most 2000 bounded candidates. */
 const MAX_HELPER_FRAME = 1024 * 1024;
-/** The server gives up at 1500 ms; the helper stops a worker at 1250 ms. */
 const DEADLINE = 1300;
 interface Helper { socket: net.Socket; pid: number; shellPid: number; shell: string; signal: string; buffer: Buffer; }
 interface Pending {
@@ -52,15 +48,6 @@ export function validLiveHelperHello(value: unknown): value is LiveHelperHello {
     && LIVE_SIGNALS.includes(item.signal as LiveSignal);
 }
 
-/**
- * Executes only callbacks in explicitly attached shell state, with bounded IPC.
- *
- * Each attached terminal runs one persistent helper process that keeps a
- * connection here. A request is one JSON frame down that connection; the
- * helper writes it into the session's private directory, signals the shell,
- * and streams the shell worker's result back as one frame. Cancellation and
- * the deadline are frames too, so no process table is inspected here.
- */
 export class LiveCompletionManager implements vscode.Disposable {
   private readonly pending = new Map<string, Pending>();
   private readonly helpers = new Map<string, Helper>();
@@ -120,11 +107,6 @@ export class LiveCompletionManager implements vscode.Disposable {
       if (!this.write(helper, { kind: "request", query, generation: params.generation, prefix: params.prefix, words: params.words })) { pending.finish(unavailable("The live completion helper is not connected")); }
     });
   }
-  /**
-   * Take over a connection whose first frame introduced a terminal's helper.
-   * Returns false when the greeting is not for a known session or fails
-   * authentication; the caller then treats the connection as any other.
-   */
   public adopt(value: unknown, socket: net.Socket, rest: Buffer): boolean {
     if (!validLiveHelperHello(value) || process.platform === "win32" || this.disposed || !vscode.workspace.isTrusted) { return false; }
     const session = this.session(value.id);
@@ -155,10 +137,9 @@ export class LiveCompletionManager implements vscode.Disposable {
     while ((at = helper.buffer.indexOf(10)) >= 0) {
       const line = helper.buffer.subarray(0, at);
       helper.buffer = helper.buffer.subarray(at + 1);
-      try { this.receive(JSON.parse(line.toString("utf8"))); } catch { /* Malformed data is discarded without logging shell contents. */ }
+      try { this.receive(JSON.parse(line.toString("utf8"))); } catch { }
     }
   }
-  /** A helper's result frame; authenticated against the session that asked. */
   public receive(value: unknown): void {
     if (!value || typeof value !== "object") { return; }
     const message = value as Record<string, unknown>;
@@ -178,10 +159,8 @@ export class LiveCompletionManager implements vscode.Disposable {
       pending.finish({ candidates: message.candidates, partial: message.partial, reason: typeof message.reason === "string" ? message.reason.slice(0, 512) : undefined }, true, elapsed);
     }
   }
-  /** Whether a terminal's helper is connected (for diagnostics and tests). */
   public helperConnected(id: string): boolean { const helper = this.helpers.get(id); return !!helper && !helper.socket.destroyed; }
   public cancelSession(id: string): void { for (const pending of this.pending.values()) { if (pending.params.sessionId === id) { pending.finish(unavailable("Shell session changed")); } } }
-  /** Ask a terminal's helper to exit; used when the session is disconnected. */
   public stopHelper(id: string): void {
     const helper = this.helpers.get(id);
     if (!helper) { return; }

@@ -1,10 +1,6 @@
 import * as vscode from "vscode";
 import { ClientManager } from "./client";
 
-/**
- * Watches configuration changes for `shucked.*` settings.
- * Automatically restarts the language client when server binary or arguments change.
- */
 export function registerConfigWatcher(
   context: vscode.ExtensionContext,
   clientManager: ClientManager,
@@ -25,7 +21,6 @@ export function registerConfigWatcher(
         event.affectsConfiguration("shucked.trace.logLevel") ||
         event.affectsConfiguration("shucked.trace.logFile")
       ) {
-        // The server configures its log subscriber once at start-up.
         outputChannel.info(
           "Configuration change detected for 'shucked.trace'. Restarting language server...",
         );

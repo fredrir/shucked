@@ -9,19 +9,16 @@ export interface EnvironmentSelection {
   cwd?: string;
   targetInventory?: string;
   sessionId?: string;
-  /** Login shell executable for the `login-shell` policy; `$SHELL` otherwise. */
   loginShell?: string;
 }
 interface SessionState { connected?: boolean; shell?: string; cwd?: string; problem?: string }
 interface EnvironmentDetailsResult { markdown: string; trusted: boolean; source: string }
 
-/** The shell name the server will capture for the login-shell policy. */
 export function loginShellName(selection: EnvironmentSelection, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
   const configured = selection.loginShell || env.SHELL;
   return configured ? path.basename(configured) : platform === "darwin" ? "zsh" : "bash";
 }
 
-/** Status bar label for the selected execution context. */
 export function contextLabel(selection: EnvironmentSelection, session: SessionState | undefined, remoteName: string | undefined, loginShell: string): string {
   if (selection.sessionId) {
     if (session?.connected === true) { return `Terminal (${session.shell ?? "shell"})`; }
@@ -69,7 +66,6 @@ export class EnvironmentManager implements vscode.Disposable {
     return this.selections.get(document.uri.toString());
   }
 
-  /** The context in effect: the document override, otherwise the `shucked.environment` settings. */
   public effectiveSelection(document: vscode.TextDocument): EnvironmentSelection {
     return this.selection(document) ?? vscode.workspace.getConfiguration("shucked", document).get<EnvironmentSelection>("environment", {});
   }
@@ -85,7 +81,6 @@ export class EnvironmentManager implements vscode.Disposable {
     const uri = document.uri.toString();
     void vscode.commands.executeCommand("editor.action.inlineSuggest.hide");
     if (selection) { this.selections.set(uri, selection); } else { this.selections.delete(uri); }
-    // A live process cannot be restored across extension sessions.
     await this.context.workspaceState.update(`environment:${uri}`, selection?.sessionId || document.isUntitled ? undefined : selection);
     await this.client.notify("shucked/selectEnvironment", { uri, options: selection ?? null });
     if (selection?.policy === "login-shell" && !vscode.workspace.isTrusted) {
@@ -99,11 +94,11 @@ export class EnvironmentManager implements vscode.Disposable {
     if (!document) { return; }
     const loginShell = loginShellName(this.effectiveSelection(document));
     const choice = await vscode.window.showQuickPick([
-      ...(document.isUntitled ? [{ label: "Associate workspace…", description: "Select this buffer's settings and assumed launch directory", id: "association" }] : []),
-      { label: "Workspace host", description: `${vscode.env.remoteName ?? "local"} · script semantics`, id: "workspace" },
-      { label: "Login shell", description: `${loginShell} startup files · aliases, functions and PATH${vscode.workspace.isTrusted ? "" : " · requires workspace trust"}`, id: "login-shell" },
+      ...(document.isUntitled ? [{ label: "Association workspace…", description: "Select this buffer's settings and assumed launch directory", id: "association" }] : []),
+      { label: "Workspace", description: `${vscode.env.remoteName ?? "local"} · script semantics`, id: "workspace" },
+      { label: "Login", description: `${loginShell} startup files · aliases, functions and PATH${vscode.workspace.isTrusted ? "" : " · requires workspace trust"}`, id: "login-shell" },
       { label: "Portable", description: "Syntax and source checks; no host absence warnings", id: "portable" },
-      { label: "Captured target…", description: "Use an offline target inventory", id: "captured" },
+      { label: "Captured", description: "Use an offline target inventory", id: "captured" },
       { label: "Set launch directory…", description: "Make relative command and path checks explicit", id: "cwd" },
       { label: "Show details", description: "Trust, evidence source, PATH, providers and the command at the cursor", id: "details" },
       { label: "Use workspace settings", description: "Remove this document's override", id: "reset" },
@@ -125,7 +120,6 @@ export class EnvironmentManager implements vscode.Disposable {
     } else { await this.apply(document, choice.id === "reset" ? undefined : { ...association, policy: choice.id as EnvironmentPolicy }); }
   }
 
-  /** Open a Markdown report of the execution context for the active document. */
   public async showDetails(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor) { void vscode.window.showInformationMessage("Open a shell script to inspect its execution context."); return; }

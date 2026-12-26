@@ -11,9 +11,6 @@ import { StatusBarManager } from "./status";
 let clientManager: ClientManager | undefined;
 let outputChannel: vscode.LogOutputChannel | undefined;
 
-/**
- * Extension activation entry point.
- */
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   outputChannel = vscode.window.createOutputChannel("Shucked", { log: true });
   context.subscriptions.push(outputChannel);
@@ -34,7 +31,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
-  // Multi-root workspace change handling
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders((event) => {
       void clientManager?.synchronizeConfiguration();
@@ -51,9 +47,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   outputChannel.info("Shucked extension activation complete.");
 }
 
-/**
- * Extension deactivation entry point.
- */
 export async function deactivate(): Promise<void> {
   if (clientManager) {
     await clientManager.stop();

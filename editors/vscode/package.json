@@ -1,7 +1,7 @@
 {
   "name": "shucked",
   "displayName": "Shucked",
-  "description": "A shell (Zsh, Fish, sh, and mkhs) language server, linter and formatter with native vscode integration, context-aware completion, navigation and more.",
+  "description": "A Zsh, Fish, sh, and mkhs: language server, linter and formatter with native vscode integration, context-aware completion, navigation and more.",
   "icon": "images/icon.png",
   "galleryBanner": {
     "color": "#0B1220",

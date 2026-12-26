@@ -12,7 +12,6 @@ const MAX_COMMAND = 8192;
 const MAX_FILE = 2 * 1024 * 1024;
 const languages = ["shellscript", "bash", "zsh", "fish", "sh", "ksh"];
 
-/** Bounded context-local history; never persists commands. */
 export class HistoryIndex {
   private readonly entries = new Map<string, string[]>();
   public record(context: string, command: string): void {
@@ -30,14 +29,12 @@ export class HistoryIndex {
   public clear(context?: string): void { if (context) { this.entries.delete(context); } else { this.entries.clear(); } }
 }
 
-/** Session suggestions require a fresh prompt confirming shell history acceptance. */
 export function acceptedSessionCommand(text: string, metadata: Pick<SessionMetadata, "private" | "ignore" | "acceptedHistoryHash">): boolean {
   return !metadata.private && metadata.ignore.every(rule => rule === "leading-space")
     && !text.startsWith(" ") && !/[\r\n\0]/.test(text)
     && metadata.acceptedHistoryHash === createHash("sha256").update(text.trim()).digest("hex");
 }
 
-/** Read shell formats as data, with no sourcing or shell evaluation. */
 export function parseHistory(text: string, shell: string): string[] {
   const result: string[] = [];
   if (shell === "fish") {
@@ -84,7 +81,6 @@ export class HistoryManager implements vscode.Disposable {
   }
   public recordSession(id: string, text: string, metadata: SessionMetadata): void {
     if (!this.sessionEnabled() || !acceptedSessionCommand(text, metadata)) { return; }
-    // Until a prompt updates state, nested shells/remotes cannot establish host-local history.
     if (/^\s*(?:ssh|mosh|su|sudo|docker|podman|bash|zsh|fish)(?:\s|$)/.test(text)) { return; }
     this.index.record(`session:${id}`, text);
   }
@@ -119,7 +115,6 @@ export class HistoryManager implements vscode.Disposable {
   }
 
   private async readHistory(context: string, shell: string, selectedFile?: string): Promise<void> {
-    // This method is called only after the independent existing-file opt-in.
     const previous = this.fileReads.get(context) ?? 0;
     if (Date.now() - previous < 30000) { return; }
     this.fileReads.set(context, Date.now());
@@ -130,12 +125,11 @@ export class HistoryManager implements vscode.Disposable {
       const text = await readHistoryFile(filename);
       if (text === undefined || generation !== this.generation || !vscode.workspace.getConfiguration("shucked").get<boolean>("history.files", false)) { return; }
       for (const command of parseHistory(text, shell)) { this.index.record(context, command); }
-    } catch { /* Missing/private history remains unavailable, without content logging. */ }
+    } catch { }
   }
   public dispose(): void { this.sessions.clear(); this.generation += 1; this.index.clear(); this.fileReads.clear(); for (const subscription of this.subscriptions) { subscription.dispose(); } }
 }
 
-/** Inspect only a regular history file; FIFOs must not occupy an I/O worker. */
 export async function readHistoryFile(filename: string): Promise<string | undefined> {
   const file = await fs.open(filename, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NONBLOCK));
   try {
