@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img">
+<defs>
+      <filter id="suggestShadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#000000" flood-opacity="0.55"/></filter>
+      <clipPath id="editorClip"><rect x="318" y="106" width="1282" height="856"/></clipPath>
+    </defs>
+<rect width="1600" height="1000" fill="#1f1f1f"/>
+<rect x="0" y="0" width="1600" height="38" fill="#181818"/>
+<line x1="0" y1="38" x2="1600" y2="38" stroke="#262626" stroke-width="1"/>
+<circle cx="22" cy="19" r="6.5" fill="#ff5f57"/>
+<circle cx="44" cy="19" r="6.5" fill="#febc2e"/>
+<circle cx="66" cy="19" r="6.5" fill="#28c840"/>
+<text x="800" y="24" text-anchor="middle" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#b8b8b8">scripts/deploy.sh — shucked-demo</text>
+<g stroke="#8b8b8b" stroke-width="1.6" fill="none" opacity="0.9"><path d="M 1524 14 H 1540 M 1524 19 H 1540 M 1524 24 H 1540"/><rect x="1554" y="13" width="12" height="12" rx="1.5"/></g>
+<rect x="0" y="38" width="56" height="924" fill="#181818"/>
+<line x1="56" y1="38" x2="56" y2="962" stroke="#2b2b2b" stroke-width="1"/>
+<rect x="0" y="58" width="2" height="34" fill="#e7e7e7"/>
+<g stroke="#e7e7e7" stroke-width="1.6" fill="none" stroke-linejoin="round"><path d="M 20 64 H 33 L 37 68 V 86 H 20 Z"/><path d="M 25 72 H 34 M 25 77 H 34 M 25 82 H 32"/></g>
+<g stroke="#858585" stroke-width="1.7" fill="none" stroke-linecap="round"><circle cx="26" cy="124" r="6.5"/><path d="M 31 129 L 36 134"/></g>
+<g stroke="#858585" stroke-width="1.6" fill="none" stroke-linecap="round"><circle cx="24" cy="172" r="2.6"/><circle cx="24" cy="192" r="2.6"/><circle cx="34" cy="180" r="2.6"/><path d="M 24 175 V 189 M 26.5 180 H 31"/></g>
+<g fill="none" stroke="#858585" stroke-width="1.6" stroke-linejoin="round"><path d="M 20 226 L 36 236 L 20 246 Z"/><path d="M 30 247 L 36 252" stroke-linecap="round"/></g>
+<g stroke="#858585" stroke-width="1.6" fill="none"><rect x="19" y="286" width="7" height="7" rx="1"/><rect x="30" y="286" width="7" height="7" rx="1"/><rect x="19" y="297" width="7" height="7" rx="1"/><rect x="30" y="297" width="7" height="7" rx="1"/></g>
+<g stroke="#858585" stroke-width="1.6" fill="none"><circle cx="28" cy="922" r="5"/><path d="M 28 913 V 916 M 28 928 V 931 M 19 922 H 22 M 34 922 H 37 M 22 916 L 24 918 M 32 926 L 34 928 M 34 916 L 32 918 M 24 926 L 22 928" stroke-linecap="round"/></g>
+<rect x="56" y="38" width="262" height="924" fill="#181818"/>
+<line x1="318" y1="38" x2="318" y2="962" stroke="#2b2b2b" stroke-width="1"/>
+<text x="72" y="64" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="1.4" fill="#bbbbbb">EXPLORER</text>
+<g stroke="#bbbbbb" stroke-width="1.5" stroke-linecap="round"><path d="M 288 61 H 298 M 288 65 H 298 M 288 69 H 298"/></g>
+<rect x="56" y="78" width="262" height="26" fill="#252526"/>
+<path d="M 68 89 L 72 93 L 76 89" fill="none" stroke="#cccccc" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="86" y="96" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.5" fill="#e7e7e7">SHUCKED-DEMO</text>
+<path d="M 68 115 L 72 119 L 68 123" fill="none" stroke="#9d9d9d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 80 116 H 85 L 87 118 H 94 V 124 H 80 Z" fill="none" stroke="#a1a1a1" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="100" y="120" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#cccccc">.github</text>
+<rect x="110" y="136" width="16" height="16" rx="3" fill="#2c2c2c" stroke="#565656" stroke-width="1"/>
+<path d="M 114 145 H 122 M 114 141 H 122" stroke="#9d9d9d" stroke-width="1.3" stroke-linecap="round"/>
+<text x="132" y="144" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#cccccc">workflows</text>
+<path d="M 68 163 L 72 167 L 68 171" fill="none" stroke="#9d9d9d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 80 164 H 85 L 87 166 H 94 V 172 H 80 Z" fill="none" stroke="#a1a1a1" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="100" y="168" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#cccccc">lib</text>
+<path d="M 68 189 L 72 193 L 76 189" fill="none" stroke="#9d9d9d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 80 188 H 85 L 87 190 H 94 V 196 H 80 Z" fill="none" stroke="#c09553" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="100" y="192" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#cccccc">scripts</text>
+<rect x="56" y="201" width="262" height="24" fill="#37373d"/>
+<rect x="108" y="210" width="16" height="16" rx="3" fill="#2c2c2c" stroke="#565656" stroke-width="1"/>
+<path d="M 111 215 L 114 218 L 111 221" fill="none" stroke="#ff8f73" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 116 220.5 H 120" stroke="#2dd4bf" stroke-width="1.5" stroke-linecap="round"/>
+<text x="130" y="218" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#ffffff">deploy.sh</text>
+<rect x="108" y="234" width="16" height="16" rx="3" fill="#2c2c2c" stroke="#565656" stroke-width="1"/>
+<path d="M 111 239 L 114 242 L 111 245" fill="none" stroke="#ff8f73" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 116 244.5 H 120" stroke="#2dd4bf" stroke-width="1.5" stroke-linecap="round"/>
+<text x="130" y="242" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#cccccc">common.sh</text>
+<rect x="80" y="258" width="16" height="16" rx="3" fill="#2c2c2c" stroke="#565656" stroke-width="1"/>
+<path d="M 83 263 L 86 266 L 83 269 M 88 269 H 93" fill="none" stroke="#c586c0" stroke-width="1.4" stroke-linecap="round"/>
+<text x="102" y="266" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#cccccc">.shucked.toml</text>
+<rect x="80" y="282" width="16" height="16" rx="3" fill="#2c2c2c" stroke="#565656" stroke-width="1"/>
+<path d="M 83 292 V 287 L 86 290 L 89 287 V 292" fill="none" stroke="#6fb3ff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="102" y="290" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#cccccc">README.md</text>
+<line x1="56" y1="360" x2="318" y2="360" stroke="#2b2b2b" stroke-width="1"/>
+<text x="72" y="382" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="11" font-weight="600" letter-spacing="0.6" fill="#bbbbbb">OUTLINE</text>
+<text x="72" y="408" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#6f6f6f">No symbols in this file</text>
+<line x1="56" y1="430" x2="318" y2="430" stroke="#2b2b2b" stroke-width="1"/>
+<text x="72" y="452" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="11" font-weight="600" letter-spacing="0.6" fill="#bbbbbb">TIMELINE</text>
+<rect x="318" y="38" width="1282" height="38" fill="#181818"/>
+<path d="M 326 40 H 528 V 76 H 318 V 48 Q 318 40 326 40 Z" fill="#1f1f1f"/>
+<rect x="318" y="38" width="212" height="2" fill="#007acc"/>
+<rect x="336" y="49" width="16" height="16" rx="3" fill="#2c2c2c" stroke="#565656" stroke-width="1"/>
+<path d="M 339 54 L 342 57 L 339 60" fill="none" stroke="#ff8f73" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 344 59.5 H 348" stroke="#2dd4bf" stroke-width="1.5" stroke-linecap="round"/>
+<text x="360" y="62" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#ffffff">deploy.sh</text>
+<path d="M 514 52 L 522 60 M 522 52 L 514 60" stroke="#9d9d9d" stroke-width="1.5" stroke-linecap="round"/>
+<rect x="536" y="40" width="186" height="36" fill="#181818"/>
+<path d="M 552 60 L 556 56 L 552 52 M 558 56 H 564" fill="none" stroke="#8b8b8b" stroke-width="1.3" stroke-linecap="round"/>
+<text x="574" y="62" font-family="-apple-system, 'SF Pro Text', Helvetica Neue, Arial, sans-serif" font-size="13" fill="#9d9d9d">common.sh</text>
+<path d="M 706 52 L 714 60 M 714 52 L 706 60" stroke="#6f6f6f" stroke-width="1.4" stroke-linecap="round"/>
+<g stroke="#9d9d9d" stroke-width="1.5" fill="none" stroke-linecap="round"><path d="M 1552 54 H 1572 M 1562 48 V 60"/><path d="M 1540 52 H 1544 V 56 H 1540 Z"/></g>
+<rect x="318" y="76" width="1282" height="30" fill="#1f1f1f"/>
+<line x1="318" y1="106" x2="1600" y2="106" stroke="#2a2a2a" stroke-width="1"/>
+<text x="338" y="96" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#a0a0a0">scripts</text>
+<path d="M 385 89 L 390 93 L 385 97" fill="none" stroke="#6f6f6f" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="402" y="96" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#a0a0a0">deploy.sh</text>
+<path d="M 468 89 L 473 93 L 468 97" fill="none" stroke="#6f6f6f" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="485" y="96" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#a0a0a0">deploy_release</text>
+<g clip-path="url(#editorClip)"><rect x="318" y="261" width="1282" height="29" fill="#282828"/>
+<text x="382" y="136" text-anchor="end" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" fill="#6e7681">1</text>
+<text x="402" y="136" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" xml:space="preserve"><tspan fill="#6a9955">#!/usr/bin/env bash</tspan></text>
+<text x="382" y="165" text-anchor="end" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" fill="#6e7681">2</text>
+<text x="402" y="165" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" xml:space="preserve"><tspan fill="#6a9955"># Sync the release branch.</tspan></text>
+<text x="382" y="194" text-anchor="end" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" fill="#6e7681">3</text>
+<text x="402" y="194" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" xml:space="preserve"><tspan fill="#c586c0">set</tspan><tspan fill="#d4d4d4"> -euo pipefail</tspan></text>
+<text x="382" y="223" text-anchor="end" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" fill="#6e7681">4</text>
+<text x="402" y="223" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" xml:space="preserve"></text>
+<text x="382" y="252" text-anchor="end" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" fill="#6e7681">5</text>
+<text x="402" y="252" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" xml:space="preserve"><tspan fill="#9cdcfe">remote</tspan><tspan fill="#d4d4d4">=</tspan><tspan fill="#ce9178">"${1:-origin}"</tspan></text>
+<text x="382" y="281" text-anchor="end" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" fill="#6e7681">6</text>
+<text x="402" y="281" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" xml:space="preserve"><tspan fill="#dcdcaa">git</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#d4d4d4">che</tspan></text>
+<text x="382" y="310" text-anchor="end" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" fill="#6e7681">7</text>
+<text x="402" y="310" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" xml:space="preserve"><tspan fill="#dcdcaa">git</tspan><tspan fill="#d4d4d4"> pull</tspan><tspan fill="#c586c0"> --ff-only</tspan><tspan fill="#ce9178"> "$remote"</tspan><tspan fill="#d4d4d4"> main</tspan></text>
+<text x="382" y="339" text-anchor="end" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" fill="#6e7681">8</text>
+<text x="402" y="339" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="17" xml:space="preserve"><tspan fill="#dcdcaa">git</tspan><tspan fill="#d4d4d4"> push</tspan><tspan fill="#ce9178"> "$remote"</tspan><tspan fill="#d4d4d4"> main</tspan></text>
+<rect x="473.6" y="263" width="2" height="23" fill="#aeafad"/></g>
+<g filter="url(#suggestShadow)"><rect x="404" y="299" width="1000" height="342" rx="6" fill="#252526" stroke="#454545" stroke-width="1.2"/></g>
+<rect x="404" y="299" width="560" height="342" rx="6" fill="#252526"/>
+<line x1="964" y1="307" x2="964" y2="633" stroke="#3c3c3c" stroke-width="1"/>
+<rect x="408" y="307" width="552" height="32" rx="3" fill="#04395e"/>
+<rect x="418" y="315" width="16" height="16" rx="3" fill="#2f2f2f" stroke="#5a5a5a" stroke-width="1"/>
+<path d="M 422 320 L 425 323 L 422 326" fill="none" stroke="#ff8f73" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 427 325.5 H 431" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round"/>
+<text x="444" y="328" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="14" fill="#ffffff">checkout</text>
+<text x="602" y="328" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Switch branches or restore working tree files</text>
+<rect x="418" y="347" width="16" height="16" rx="3" fill="#2f2f2f" stroke="#5a5a5a" stroke-width="1"/>
+<path d="M 422 352 L 425 355 L 422 358" fill="none" stroke="#ff8f73" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 427 357.5 H 431" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round"/>
+<text x="444" y="360" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="14" fill="#ffffff">cherry-pick</text>
+<text x="602" y="360" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Apply the changes introduced by some existing commits</text>
+<rect x="418" y="379" width="16" height="16" rx="3" fill="#2f2f2f" stroke="#5a5a5a" stroke-width="1"/>
+<path d="M 422 384 L 425 387 L 422 390" fill="none" stroke="#ff8f73" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 427 389.5 H 431" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round"/>
+<text x="444" y="392" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="14" fill="#ffffff">check-ignore</text>
+<text x="602" y="392" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Debug gitignore / exclude files</text>
+<rect x="418" y="411" width="16" height="16" rx="3" fill="#2f2f2f" stroke="#5a5a5a" stroke-width="1"/>
+<path d="M 422 416 L 425 419 L 422 422" fill="none" stroke="#ff8f73" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 427 421.5 H 431" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round"/>
+<text x="444" y="424" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="14" fill="#ffffff">check-attr</text>
+<text x="602" y="424" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Display gitattributes information</text>
+<rect x="418" y="443" width="16" height="16" rx="3" fill="#2f2f2f" stroke="#5a5a5a" stroke-width="1"/>
+<path d="M 422 448 L 425 451 L 422 454" fill="none" stroke="#ff8f73" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 427 453.5 H 431" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round"/>
+<text x="444" y="456" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="14" fill="#ffffff">check-mailmap</text>
+<text x="602" y="456" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Show aliases for contacts</text>
+<rect x="418" y="475" width="16" height="16" rx="3" fill="#2f2f2f" stroke="#5a5a5a" stroke-width="1"/>
+<path d="M 422 480 L 425 483 L 422 486" fill="none" stroke="#ff8f73" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 427 485.5 H 431" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round"/>
+<text x="444" y="488" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="14" fill="#ffffff">check-ref-format</text>
+<text x="602" y="488" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Check if a refname is well formed</text>
+<rect x="418" y="507" width="16" height="16" rx="3" fill="#2f2f2f" stroke="#5a5a5a" stroke-width="1"/>
+<path d="M 422 512 L 425 515 L 422 518" fill="none" stroke="#ff8f73" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 427 517.5 H 431" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round"/>
+<text x="444" y="520" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="14" fill="#ffffff">checkout-index</text>
+<text x="602" y="520" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Copy files from the index to the working tree</text>
+<rect x="418" y="539" width="16" height="16" rx="3" fill="#2f2f2f" stroke="#5a5a5a" stroke-width="1"/>
+<path d="M 422 544 L 425 547 L 422 550" fill="none" stroke="#ff8f73" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 427 549.5 H 431" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round"/>
+<text x="444" y="552" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="14" fill="#ffffff">cherry</text>
+<text x="602" y="552" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Find commits yet to be applied to upstream</text>
+<text x="986" y="333" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="16" font-weight="700" fill="#ffffff">git checkout</text>
+<text x="986" y="355" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#9d9d9d">Switch branches or restore working tree files</text>
+<line x1="986" y1="371" x2="1382" y2="371" stroke="#3c3c3c" stroke-width="1"/>
+<text x="986" y="397" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="11.0" fill="#c8d3e0">git checkout [-q] [-f] [-m] [&lt;branch&gt;]</text>
+<text x="986" y="418" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="11.0" fill="#c8d3e0">git checkout [-q] [-f] [-m] --detach [&lt;branch&gt;]</text>
+<text x="986" y="439" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="11.0" fill="#c8d3e0">git checkout [-q] [-f] [-m] [[-b|-B|--orphan] &lt;new-branch&gt;]</text>
+<text x="986" y="460" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="11.0" fill="#c8d3e0">           [&lt;start-point&gt;]</text>
+<text x="986" y="481" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="11.0" fill="#c8d3e0">git checkout [-f|--ours|--theirs|-m|--conflict=&lt;style&gt;]</text>
+<text x="986" y="502" font-family="Menlo, 'SF Mono', Monaco, Consolas, monospace" font-size="11.0" fill="#c8d3e0">           [&lt;tree-ish&gt;] [--] &lt;pathspec&gt;...</text>
+<line x1="986" y1="589" x2="1382" y2="589" stroke="#3c3c3c" stroke-width="1"/>
+<text x="986" y="613" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="11.5" fill="#8b8b8b">Provider: bundled Git 2.49 completion definition</text>
+<rect x="404" y="607" width="560" height="34" rx="6" fill="#2a2d2e"/>
+<text x="420" y="629" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="11.5" fill="#a0a0a0">↑↓ navigate   ↵ accept   esc dismiss</text>
+<rect x="0" y="962" width="1600" height="38" fill="#007acc"/>
+<g stroke="#ffffff" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M 16 975 L 20 971 L 24 975 M 16 986 L 20 990 L 24 986 M 12 981 H 28"/></g>
+<path d="M 44 977 V 989 M 44 977 C 44 983 52 981 52 987 M 41 979 H 47 M 49 984 H 55" stroke="#ffffff" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+<text x="64" y="986" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#ffffff">main*</text>
+<path d="M 116 982 L 120 986 L 127 978 M 129 981 V 987 H 135" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1055" y="986" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#ffffff">Ln 6, Col 8</text>
+<text x="1162" y="986" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#ffffff">Spaces: 2</text>
+<text x="1238" y="986" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#ffffff">UTF-8</text>
+<text x="1288" y="986" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#ffffff">LF</text>
+<text x="1316" y="986" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#ffffff">shellscript</text>
+<circle cx="1410" cy="981" r="6.5" fill="#ffffff"/>
+<path d="M 1407 981 L 1409.3 983.3 L 1413.2 979" fill="none" stroke="#007acc" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1422" y="986" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#ffffff">Shucked</text>
+<text x="1488" y="986" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Helvetica Neue, Arial, sans-serif" font-size="12" fill="#ffffff">Workspace (local)</text>
+
+</svg>

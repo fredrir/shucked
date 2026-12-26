@@ -1,16 +1,21 @@
 {
   "name": "shucked",
-  "displayName": "Shucked",
-  "description": "Shucked: Industry-grade Shellscript & ZSH Language Server, Linter, and Formatter",
+  "displayName": "Shucked — Shell Linter & Formatter",
+  "description": "Blazing-fast shell linting, formatting, context-aware completion, and navigation for Bash, Zsh, sh, mksh, and Fish.",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#0B1220",
+    "theme": "dark"
+  },
   "author": "fredrir",
   "license": "MIT",
-  "version": "0.0.9",
+  "version": "0.0.11",
   "repository": {
     "type": "git",
-    "url": "https://github.com/fredrir/shuck"
+    "url": "https://github.com/fredrir/shucked"
   },
   "bugs": {
-    "url": "https://github.com/fredrir/shuck/issues"
+    "url": "https://github.com/fredrir/shucked/issues"
   },
   "publisher": "fredrir",
   "engines": {
@@ -27,9 +32,14 @@
     "bash",
     "zsh",
     "sh",
+    "posix",
+    "mksh",
+    "fish",
     "linter",
     "formatter",
     "language-server",
+    "lsp",
+    "completion",
     "shucked"
   ],
   "activationEvents": [
