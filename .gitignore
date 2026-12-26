@@ -7,7 +7,7 @@
 .envrc
 
 # Local files
-local*
+/local*
 
 # IDE
 .vscode/

@@ -58,7 +58,9 @@ for (const name of binaries) {
 fs.writeFileSync(path.join(binDir, "platform.json"), JSON.stringify({ target: hostTarget() }) + "\n");
 
 const providerSource = path.join(repoRoot, "tooling", "providers", "packs");
-const providerRuntime = path.join(repoRoot, "target", "provider-runtime");
+const providerRuntime = process.env.SHUCKED_PROVIDER_DEST
+  ? path.resolve(repoRoot, process.env.SHUCKED_PROVIDER_DEST)
+  : path.join(repoRoot, "target", "provider-runtime");
 const providerDestination = path.join(binDir, "providers");
 const packManifest = JSON.parse(fs.readFileSync(path.join(providerSource, "manifest.json"), "utf8"));
 const crypto = await import("node:crypto");
@@ -68,10 +70,16 @@ for (const file of [...packManifest.sources.flatMap(source => source.files), ...
     throw new Error(`Provider pack checksum mismatch: ${file.path}`);
   }
 }
+const target = hostTarget();
 if (!fs.existsSync(path.join(providerRuntime, "manifest.json"))) {
-  throw new Error("Provider runtimes missing. Run tooling/providers/build-zsh.sh and bundle-runtime.py before packaging.");
+  const buildHint = target.startsWith("darwin-")
+    ? "tooling/providers/build-zsh.sh and python3 tooling/providers/bundle-runtime.py"
+    : target.startsWith("win32-")
+      ? `python3 tooling/providers/bundle-msys.py --target ${target} --output target/provider-runtime`
+      : `tooling/providers/build-unix.sh (or SHUCKED_PROVIDER_DEST="$PWD/target/provider-runtime" tooling/providers/build-container.sh ${target})`;
+  throw new Error(`Provider runtimes missing at ${providerRuntime}. Build them with ${buildHint} before packaging.`);
 }
-const runtimeManifest = verifyProviderRuntime(providerRuntime, hostTarget());
+const runtimeManifest = verifyProviderRuntime(providerRuntime, target);
 fs.rmSync(providerDestination, { recursive: true, force: true });
 fs.mkdirSync(providerDestination, { recursive: true });
 fs.cpSync(providerSource, path.join(providerDestination, "packs"), { recursive: true });
