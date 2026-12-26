@@ -10,7 +10,6 @@
   <a href="#features"><strong>Features</strong></a> --
   <a href="#demo"><strong>Demo</strong></a> --
   <a href="#configuration"><strong>Configuration</strong></a> --
-  <a href="#vscode"><strong>Vscode</strong></a>
 </p>
 
 ## Commands
@@ -66,7 +65,7 @@ As you type, Shucked suggests:
 
 ## Learn more
 
-- [Main README](https://github.com/fredrir/shucked)
+- [README](https://github.com/fredrir/shucked)
 - [Contributing](https://github.com/fredrir/shucked/blob/main/CONTRIBUTING.md)
 
 ## License

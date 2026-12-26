@@ -17,19 +17,19 @@
   <a href="#features"><strong>Features</strong></a> --
   <a href="#demo"><strong>Demo</strong></a> --
   <a href="#installation"><strong>Installation</strong></a> --
-  <a href="#vscode"><strong>Vscode</strong></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=fredrir.shucked"><strong>Visual Studio Code</strong></a>
 </p>
 
 ## Features
 
 
-- **320+** rules, **150 auto-fixable**
 - **Builtin:** linting, completions and language-server
-- **Vscode** extension
+- **[Vscode](https://marketplace.visualstudio.com/items?itemName=fredrir.shucked)** extension
 - **Hover** to see definitions, call sites and search paths
 - **Go to definition / declaration / implementation** and **Find References**
 - **Rename** document and workspace symbols.
 - **Semantic highlighting** for commands, aliases, options
+- **320+** rules, **150 auto-fixable**
 - **Refactorings**, folding, inlay hints, selection range, and document links.
 - **Shell-aware** configurable interpreting
 - **+++**
@@ -70,7 +70,9 @@ cargo install --locked --path crates/shucked-cli
 
 ### VS Code
 
-TODO - Upload extension to vscode
+- **Version:** 0.0.11
+- **Publisher:** fredrir
+- [VS Marketplace Link](https://marketplace.visualstudio.com/items?itemName=fredrir.shucked)
 
 ## VS Code and editors
 

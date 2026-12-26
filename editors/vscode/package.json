@@ -1,7 +1,7 @@
 {
   "name": "shucked",
-  "displayName": "Shucked — Shell Linter & Formatter",
-  "description": "Blazing-fast shell linting, formatting, context-aware completion, and navigation for Bash, Zsh, sh, mksh, and Fish.",
+  "displayName": "Shucked",
+  "description": "A shell (Zsh, Fish, sh, and mkhs) language server, linter and formatter with native vscode integration, context-aware completion, navigation and more.",
   "icon": "images/icon.png",
   "galleryBanner": {
     "color": "#0B1220",
