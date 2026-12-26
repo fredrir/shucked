@@ -7,15 +7,6 @@ use crate::runner::{
     run_command,
 };
 
-/// Platform-specific names of the built Shucked binaries.
-pub fn binary_names() -> (&'static str, &'static str) {
-    if cfg!(target_os = "windows") {
-        ("shucked.exe", "shucked-server.exe")
-    } else {
-        ("shucked", "shucked-server")
-    }
-}
-
 fn detect_node_runner() -> &'static str {
     if is_tool_available("bun") {
         "bun"
