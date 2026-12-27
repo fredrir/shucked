@@ -137,7 +137,9 @@ export class LiveCompletionManager implements vscode.Disposable {
     while ((at = helper.buffer.indexOf(10)) >= 0) {
       const line = helper.buffer.subarray(0, at);
       helper.buffer = helper.buffer.subarray(at + 1);
-      try { this.receive(JSON.parse(line.toString("utf8"))); } catch { }
+      try { this.receive(JSON.parse(line.toString("utf8"))); } catch (error){
+        console.error(error)
+       }
     }
   }
   public receive(value: unknown): void {

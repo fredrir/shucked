@@ -125,7 +125,9 @@ export class HistoryManager implements vscode.Disposable {
       const text = await readHistoryFile(filename);
       if (text === undefined || generation !== this.generation || !vscode.workspace.getConfiguration("shucked").get<boolean>("history.files", false)) { return; }
       for (const command of parseHistory(text, shell)) { this.index.record(context, command); }
-    } catch { }
+    } catch (error){
+      console.error(error)
+     }
   }
   public dispose(): void { this.sessions.clear(); this.generation += 1; this.index.clear(); this.fileReads.clear(); for (const subscription of this.subscriptions) { subscription.dispose(); } }
 }
