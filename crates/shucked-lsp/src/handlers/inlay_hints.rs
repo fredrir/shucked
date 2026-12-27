@@ -23,6 +23,10 @@ pub fn inlay_hints(
     snapshot: DocumentSnapshot,
     params: types::InlayHintParams,
 ) -> crate::server::Result<Option<Vec<types::InlayHint>>> {
+    if !snapshot.client_settings().inlay_hints() {
+        return Ok(None);
+    }
+
     let Some(analysis) = snapshot.analysis() else {
         return Ok(None);
     };
@@ -840,6 +844,13 @@ mod tests {
     use crate::{PositionEncoding, TextDocument};
 
     fn test_snapshot(content: &str) -> DocumentSnapshot {
+        test_snapshot_with_options(content, crate::ClientOptions::default())
+    }
+
+    fn test_snapshot_with_options(
+        content: &str,
+        options: crate::ClientOptions,
+    ) -> DocumentSnapshot {
         let (main_loop_sender, _main_loop_receiver) = channel::unbounded();
         let (client_sender, _client_receiver) = channel::unbounded();
         let client = Client::new(main_loop_sender, client_sender);
@@ -856,6 +867,7 @@ mod tests {
             &client,
         )
         .expect("test session should initialize");
+        session.update_client_options(options);
 
         let uri = Url::from_file_path(std::env::temp_dir().join("test_inlay.sh")).unwrap();
         session.open_text_document(
@@ -878,6 +890,31 @@ mod tests {
                 line: u32::MAX,
                 character: u32::MAX,
             },
+        }
+    }
+
+    #[test]
+    fn disabled_inlay_hints_return_nothing() {
+        let script = "export URL=${DEFAULT_URL:-http://localhost}\n";
+        for (inlay_hints, expected) in [(None, 2), (Some(true), 2), (Some(false), 0)] {
+            let snapshot = test_snapshot_with_options(
+                script,
+                crate::ClientOptions {
+                    inlay_hints,
+                    ..crate::ClientOptions::default()
+                },
+            );
+            let params = types::InlayHintParams {
+                text_document: types::TextDocumentIdentifier {
+                    uri: types::Url::parse("file:///test.sh").unwrap(),
+                },
+                range: full_range(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            };
+            let hints = super::inlay_hints(snapshot, params)
+                .unwrap()
+                .map_or(0, |hints| hints.len());
+            assert_eq!(hints, expected, "inlay_hints = {inlay_hints:?}");
         }
     }
 

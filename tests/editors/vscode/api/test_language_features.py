@@ -93,6 +93,15 @@ def test_suppression_actions_follow_their_setting(editor: EditorSession) -> None
     assert removed, "turning off suppression comments removes their actions"
 
 
+def test_inlay_hints_follow_their_setting(editor: EditorSession) -> None:
+    uri = editor.open("hints.sh", '#!/bin/bash\nexport ZCONF="$HOME/zsh"\n')
+    wait_until("inlay hints", lambda: editor.bridge.inlay_hints(uri, 2))
+    editor.bridge.update_setting("shucked", "inlayHints.enable", False)
+    wait_until("no inlay hints", lambda: not editor.bridge.inlay_hints(uri, 2))
+    editor.bridge.update_setting("shucked", "inlayHints.enable", True)
+    wait_until("inlay hints again", lambda: editor.bridge.inlay_hints(uri, 2))
+
+
 def test_applying_a_suppression_action_silences_the_rule(editor: EditorSession) -> None:
     uri = editor.open("apply.sh", "#!/bin/bash\nunused_value=10\n")
     editor.wait_for_diagnostic(uri, "C001", line=1)

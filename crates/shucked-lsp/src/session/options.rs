@@ -46,6 +46,8 @@ pub struct ClientOptions {
     pub unsafe_fixes: Option<bool>,
     /// Whether parser diagnostics should be shown.
     pub show_syntax_errors: Option<bool>,
+    /// Whether inlay hints should be shown.
+    pub inlay_hints: Option<bool>,
     /// Code action options.
     pub code_action: Option<CodeActionOptions>,
     /// Server-only editor feature options.
@@ -119,6 +121,8 @@ struct RawClientOptions {
     unsafe_fixes: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_bool_or_enable")]
     show_syntax_errors: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_bool_or_enable")]
+    inlay_hints: Option<bool>,
     #[serde(default)]
     code_action: Option<CodeActionOptions>,
     #[serde(default)]
@@ -158,6 +162,7 @@ impl<'de> Deserialize<'de> for ClientOptions {
             fix_all: raw.fix_all,
             unsafe_fixes: raw.unsafe_fixes,
             show_syntax_errors,
+            inlay_hints: raw.inlay_hints,
             code_action: raw.code_action,
             server: raw.server,
         })
@@ -799,6 +804,7 @@ mod tests {
                     "unsafeFixes": { "enable": true },
                     "lint": { "enable": true, "showSyntaxErrors": true },
                     "format": { "enable": true },
+                    "inlayHints": { "enable": false },
                     "codeAction": {
                         "disableRuleComment": { "enable": false }
                     },
@@ -813,6 +819,7 @@ mod tests {
         assert_eq!(options.global.client.unsafe_fixes, Some(true));
         assert_eq!(options.global.client.fix_all, Some(true));
         assert_eq!(options.global.client.show_syntax_errors, Some(true));
+        assert_eq!(options.global.client.inlay_hints, Some(false));
         assert_eq!(
             options
                 .global
@@ -834,6 +841,7 @@ mod tests {
                 "unsafeFixes": true,
                 "fixAll": false,
                 "showSyntaxErrors": true,
+                "inlayHints": false,
                 "codeAction": {
                     "disableRuleComment": true
                 },
@@ -847,6 +855,7 @@ mod tests {
         assert_eq!(options.global.client.unsafe_fixes, Some(true));
         assert_eq!(options.global.client.fix_all, Some(false));
         assert_eq!(options.global.client.show_syntax_errors, Some(true));
+        assert_eq!(options.global.client.inlay_hints, Some(false));
         assert_eq!(
             options
                 .global

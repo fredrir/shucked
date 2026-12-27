@@ -54,6 +54,7 @@ As you type, Shucked suggests:
 | `shucked.format.enable` | `true` | Enable shell script formatting. |
 | `shucked.fixAll.enable` | `true` | Enable the fix-all code action and on-save action. |
 | `shucked.unsafeFixes.enable` | `false` | Offer fixes that merit manual review. |
+| `shucked.inlayHints.enable` | `true` | Show inline hints such as `: export` and `: default`. |
 | `shucked.environment.policy` | `workspace` | Choose `workspace`, `login-shell`, or `portable`. |
 | `shucked.environment.cwd` | empty | Explicit launch directory for relative checks. |
 | `shucked.environment.targetInventory` | empty | Captured target inventory to analyze against. |

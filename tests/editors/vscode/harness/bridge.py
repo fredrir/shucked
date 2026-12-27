@@ -253,6 +253,9 @@ class Bridge:
         target = range_(line, character, line if end_line is None else end_line, character if end_character is None else end_character)
         return self.execute("vscode.executeCodeActionProvider", {"$uri": document_uri}, target) or []
 
+    def inlay_hints(self, document_uri: str, end_line: int) -> list[dict[str, JSON]]:
+        return self.execute("vscode.executeInlayHintProvider", {"$uri": document_uri}, range_(0, 0, end_line, 0)) or []
+
     def document_symbols(self, document_uri: str) -> list[dict[str, JSON]]:
         return self.execute("vscode.executeDocumentSymbolProvider", {"$uri": document_uri}) or []
 

@@ -24,9 +24,9 @@ test("native execution permission comes from VS Code trust, not workspace settin
 });
 
 test("initialization options forward every setting group the server reads", () => {
-  const values = { environment: { policy: "login-shell", loginShell: "/bin/zsh" }, unsafeFixes: { enable: true }, fixAll: { enable: false }, lint: { enable: true }, format: { enable: true }, codeAction: { disableRuleComment: { enable: false } }, server: { completion: { maxItems: 5 } } };
+  const values = { environment: { policy: "login-shell", loginShell: "/bin/zsh" }, unsafeFixes: { enable: true }, fixAll: { enable: false }, lint: { enable: true }, format: { enable: true }, codeAction: { disableRuleComment: { enable: false } }, inlayHints: { enable: false }, server: { completion: { maxItems: 5 } } };
   const options = client().getInitializationOptions(configuration({ values }));
-  assert.deepEqual(Object.keys(options).sort(), ["codeAction", "environment", "fixAll", "format", "lint", "nativeExecutionAllowed", "server", "tracing", "unsafeFixes"]);
+  assert.deepEqual(Object.keys(options).sort(), ["codeAction", "environment", "fixAll", "format", "inlayHints", "lint", "nativeExecutionAllowed", "server", "tracing", "unsafeFixes"]);
   for (const [key, value] of Object.entries(values)) {
     assert.deepEqual(options[key], value, key);
   }

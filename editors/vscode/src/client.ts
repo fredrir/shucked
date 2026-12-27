@@ -147,6 +147,7 @@ export function getInitializationOptions(
     lint: config.get("lint"),
     format: config.get("format"),
     codeAction: config.get("codeAction"),
+    inlayHints: config.get("inlayHints"),
     server: config.get("server"),
     tracing: getTracingOptions(config),
   };

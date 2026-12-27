@@ -187,6 +187,12 @@
           "default": true,
           "description": "Show 'Disable for this line' and 'Disable for entire file' directive code actions."
         },
+        "shucked.inlayHints.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inlay hints: the gray inline labels for exported and readonly variables, parameter defaults, and command output.",
+          "scope": "resource"
+        },
         "shucked.server.workspaceDiagnostics.enable": {
           "type": "boolean",
           "default": true,

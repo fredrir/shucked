@@ -23,6 +23,7 @@ pub(crate) struct ClientSettings {
     fix_all: bool,
     unsafe_fixes: bool,
     show_syntax_errors: bool,
+    inlay_hints: bool,
     disable_rule_comments: bool,
     completion: CompletionFeatureOptions,
     rename: RenameFeatureOptions,
@@ -35,6 +36,7 @@ impl Default for ClientSettings {
             fix_all: true,
             unsafe_fixes: false,
             show_syntax_errors: true,
+            inlay_hints: true,
             disable_rule_comments: true,
             completion: CompletionFeatureOptions::default(),
             rename: RenameFeatureOptions::default(),
@@ -104,6 +106,10 @@ impl ClientSettings {
         self.show_syntax_errors
     }
 
+    pub(crate) fn inlay_hints(&self) -> bool {
+        self.inlay_hints
+    }
+
     pub(crate) fn completion(&self) -> CompletionFeatureOptions {
         self.completion
     }
@@ -121,6 +127,7 @@ impl ClientSettings {
         let mut fix_all = None;
         let mut unsafe_fixes = None;
         let mut show_syntax_errors = None;
+        let mut inlay_hints = None;
         let mut disable_rule_comments = None;
         let mut completion = CompletionFeatureOptions::default();
         let mut rename = RenameFeatureOptions::default();
@@ -137,6 +144,9 @@ impl ClientSettings {
             }
             if options.show_syntax_errors.is_some() {
                 show_syntax_errors = options.show_syntax_errors;
+            }
+            if options.inlay_hints.is_some() {
+                inlay_hints = options.inlay_hints;
             }
             if let Some(enable) = options
                 .code_action
@@ -158,6 +168,7 @@ impl ClientSettings {
             fix_all: fix_all.unwrap_or(true),
             unsafe_fixes: unsafe_fixes.unwrap_or(false),
             show_syntax_errors: show_syntax_errors.unwrap_or(true),
+            inlay_hints: inlay_hints.unwrap_or(true),
             disable_rule_comments: disable_rule_comments.unwrap_or(true),
             completion,
             rename,
