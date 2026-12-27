@@ -61,6 +61,7 @@ def test_intercepted_keys_are_scoped_to_pending_completion(extension_manifest: M
 
 def test_settings_read_by_the_client_are_declared(settings: dict[str, Any], sources: str) -> None:
     read = set(re.findall(r'\.get(?:<[^>]*>)?\(\s*"([^"]+)"', sources))
+    read |= set(re.findall(r'\.inspect(?:<[^>]*>)?\(\s*"([^"]+)"', sources))
     read |= set(re.findall(r'serverSetting(?:<[^>]*>)?\(\s*\w+,\s*"([^"]+)"', sources))
     read |= {key.removeprefix("shucked.") for key in re.findall(r'affectsConfiguration\(\s*"(shucked\.[^"]+)"', sources)}
     declared = {key.removeprefix("shucked.") for key in settings}
@@ -72,6 +73,7 @@ def test_every_setting_reaches_the_client_or_the_server(settings: dict[str, Any]
     # The client forwards whole setting groups to the server at start-up and on change.
     forwarded = set(re.findall(r'(\w+): config\.get\("\1"\)', sources))
     read = set(re.findall(r'\.get(?:<[^>]*>)?\(\s*"([^"]+)"', sources))
+    read |= set(re.findall(r'\.inspect(?:<[^>]*>)?\(\s*"([^"]+)"', sources))
     handled_by_language_client = {"trace.server"}
     for key in settings:
         name = key.removeprefix("shucked.")

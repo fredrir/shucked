@@ -52,6 +52,7 @@ As you type, Shucked suggests:
 | `shucked.lint.enable` | `true` | Enable background lint diagnostics. |
 | `shucked.lint.showSyntaxErrors` | `true` | Show syntax errors in the editor and Problems panel. |
 | `shucked.format.enable` | `true` | Enable shell script formatting. |
+| `shucked.format.finalNewline` | `false` | Ensure formatted files end with a trailing newline; when disabled, trailing newlines are removed. |
 | `shucked.fixAll.enable` | `true` | Enable the fix-all code action and on-save action. |
 | `shucked.unsafeFixes.enable` | `false` | Offer fixes that merit manual review. |
 | `shucked.inlayHints.enable` | `true` | Show inline hints such as `: export` and `: default`. |

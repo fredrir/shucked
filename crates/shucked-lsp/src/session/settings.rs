@@ -533,6 +533,9 @@ fn formatter_settings_for_config(config: &shucked_config::FormatConfig) -> Shell
     if let Some(never_split) = patch.never_split {
         options = options.with_never_split(never_split);
     }
+    if let Some(final_newline) = patch.final_newline {
+        options = options.with_final_newline(final_newline);
+    }
     if let Some(simplify) = patch.simplify {
         options = options.with_simplify(simplify);
     }

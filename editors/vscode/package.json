@@ -182,6 +182,12 @@
           "default": true,
           "description": "Enable shell script formatting."
         },
+        "shucked.format.finalNewline": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ensure formatted files end with a trailing newline. When disabled, trailing newlines are removed.",
+          "scope": "resource"
+        },
         "shucked.codeAction.disableRuleComment.enable": {
           "type": "boolean",
           "default": true,

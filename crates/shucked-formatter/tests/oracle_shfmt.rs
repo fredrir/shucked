@@ -560,7 +560,7 @@ impl OracleCase {
             fixture,
             filename: fixture,
             shfmt_flags: &[],
-            options: ShellFormatOptions::default(),
+            options: ShellFormatOptions::default().with_final_newline(true),
         }
     }
 
@@ -575,7 +575,7 @@ impl OracleCase {
     }
 
     fn with_options(mut self, options: ShellFormatOptions) -> Self {
-        self.options = options;
+        self.options = options.with_final_newline(true);
         self
     }
 
@@ -846,7 +846,9 @@ fn formatter_oracle_config(source: &str, path: &Path) -> Option<FormatterOracleC
         shucked_linter::ShellDialect::Ksh | shucked_linter::ShellDialect::Mksh => {
             Some(FormatterOracleConfig {
                 shfmt_language: "mksh",
-                options: ShellFormatOptions::default().with_dialect(ShellDialect::Mksh),
+                options: ShellFormatOptions::default()
+                    .with_dialect(ShellDialect::Mksh)
+                    .with_final_newline(true),
             })
         }
         shucked_linter::ShellDialect::Unknown
@@ -854,7 +856,9 @@ fn formatter_oracle_config(source: &str, path: &Path) -> Option<FormatterOracleC
         | shucked_linter::ShellDialect::Dash
         | shucked_linter::ShellDialect::Bash => Some(FormatterOracleConfig {
             shfmt_language: "bash",
-            options: ShellFormatOptions::default().with_dialect(ShellDialect::Bash),
+            options: ShellFormatOptions::default()
+                .with_dialect(ShellDialect::Bash)
+                .with_final_newline(true),
         }),
         shucked_linter::ShellDialect::Zsh => None,
     }

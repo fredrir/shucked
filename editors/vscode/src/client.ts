@@ -145,12 +145,46 @@ export function getInitializationOptions(
     unsafeFixes: config.get("unsafeFixes"),
     fixAll: config.get("fixAll"),
     lint: config.get("lint"),
-    format: config.get("format"),
+    format: getFormatOptions(config),
     codeAction: config.get("codeAction"),
     inlayHints: config.get("inlayHints"),
     server: config.get("server"),
     tracing: getTracingOptions(config),
   };
+}
+
+/**
+ * Formatting settings (`shucked.format.*`).
+ * Only forward `finalNewline` when explicitly configured in VS Code so an
+ * untouched default does not override `[format].final-newline` in `.shucked.toml`.
+ */
+export function getFormatOptions(
+  config: vscode.WorkspaceConfiguration,
+): Record<string, unknown> | undefined {
+  const raw = config.get<Record<string, unknown>>("format");
+  const enable = config.get<boolean>("format.enable");
+  const inspectedFinalNewline = config.inspect<boolean>("format.finalNewline");
+  const explicitFinalNewline =
+    inspectedFinalNewline?.workspaceFolderLanguageValue
+    ?? inspectedFinalNewline?.workspaceLanguageValue
+    ?? inspectedFinalNewline?.globalLanguageValue
+    ?? inspectedFinalNewline?.workspaceFolderValue
+    ?? inspectedFinalNewline?.workspaceValue
+    ?? inspectedFinalNewline?.globalValue;
+
+  if (raw === undefined && enable === undefined && explicitFinalNewline === undefined) {
+    return undefined;
+  }
+
+  const formatOptions: Record<string, unknown> = { ...(raw ?? {}) };
+  delete formatOptions.finalNewline;
+  if (enable !== undefined && formatOptions.enable === undefined) {
+    formatOptions.enable = enable;
+  }
+  if (explicitFinalNewline !== undefined) {
+    formatOptions.finalNewline = explicitFinalNewline;
+  }
+  return formatOptions;
 }
 
 /**

@@ -51,7 +51,8 @@ impl<'source> ShellWriter<CompareSink<'source>> {
 
     pub(super) fn finish_matches_source(mut self) -> bool {
         self.flush_pending_heredocs();
-        self.output.finish(self.options.line_ending())
+        self.output
+            .finish(self.options.line_ending(), self.options.final_newline())
     }
 }
 
@@ -399,12 +400,12 @@ impl<'source> CompareSink<'source> {
         }
     }
 
-    fn finish(&mut self, line_ending: LineEnding) -> bool {
+    fn finish(&mut self, line_ending: LineEnding, final_newline: bool) -> bool {
         if self.mismatch {
             return false;
         }
 
-        crate::ensure_single_trailing_newline(&mut self.pending_tail, line_ending);
+        crate::apply_final_newline(&mut self.pending_tail, line_ending, final_newline);
         let tail = mem::take(&mut self.pending_tail);
         self.compare_prefix(&tail);
 

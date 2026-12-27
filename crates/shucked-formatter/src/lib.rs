@@ -184,7 +184,11 @@ impl RenderMode for BufferedRender {
         if context.options.minify() {
             preserve_initial_shebang(context.source, &mut output, context.options.line_ending());
         }
-        ensure_single_trailing_newline(&mut output, context.options.line_ending());
+        apply_final_newline(
+            &mut output,
+            context.options.line_ending(),
+            context.options.final_newline(),
+        );
 
         Ok(output)
     }
@@ -238,6 +242,24 @@ fn formatted_source_from_output(source: &str, output: String) -> FormattedSource
 pub fn build_formatter_facts(source: &str, file: &File) -> usize {
     let resolved = ShellFormatOptions::default().resolve_for_format(source, None);
     FormatterFacts::build(source, file, &resolved).len()
+}
+
+pub(crate) fn apply_final_newline(
+    output: &mut String,
+    line_ending: LineEnding,
+    final_newline: bool,
+) {
+    if final_newline {
+        ensure_single_trailing_newline(output, line_ending);
+    } else {
+        strip_trailing_newlines(output);
+    }
+}
+
+fn strip_trailing_newlines(output: &mut String) {
+    while let Some(start) = trailing_line_ending_start(output) {
+        output.truncate(start);
+    }
 }
 
 fn ensure_single_trailing_newline(output: &mut String, line_ending: LineEnding) {

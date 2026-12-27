@@ -33,10 +33,8 @@ async def test_document_formatting_already_formatted(
 ):
     """Verify formatting an already formatted document returns empty edits or None."""
     uri = "file:///tmp/formatted_test.sh"
-    # A single-line script or already clean script
-    text = """#!/bin/bash
-echo "clean"
-"""
+    # A clean script without a trailing newline (default final-newline = false)
+    text = '#!/bin/bash\necho "clean"'
     await initialized_lsp_client.open_document(uri, "shellscript", text)
     await initialized_lsp_client.wait_for_diagnostics(uri)
 
@@ -44,6 +42,54 @@ echo "clean"
     assert edits is None or len(edits) == 0, (
         f"Expected no formatting edits for clean document, got: {edits}"
     )
+
+
+@pytest.mark.asyncio
+async def test_document_formatting_strips_final_newline_by_default(
+    initialized_lsp_client: LspClient,
+):
+    """Verify default formatting removes a trailing newline at the end of a file."""
+    uri = "file:///tmp/trailing_newline_test.sh"
+    text = '#!/bin/bash\necho "clean"\n'
+    await initialized_lsp_client.open_document(uri, "shellscript", text)
+    await initialized_lsp_client.wait_for_diagnostics(uri)
+
+    edits = await initialized_lsp_client.formatting(uri, tab_size=2, insert_spaces=True)
+    assert edits == [
+        {
+            "range": {
+                "start": {"line": 1, "character": 12},
+                "end": {"line": 2, "character": 0},
+            },
+            "newText": "",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_document_formatting_respects_final_newline_setting(lsp_client_factory):
+    """Verify shucked.format.finalNewline adds/keeps a trailing newline when enabled and strips it when disabled."""
+    client = await lsp_client_factory(initialization_options={"shucked": {"format": {"finalNewline": True}}})
+    uri = "file:///tmp/final_newline_setting_test.sh"
+    await client.open_document(uri, "shellscript", '#!/bin/bash\necho "clean"')
+
+    edits = await client.formatting(uri, tab_size=2, insert_spaces=True)
+    assert edits == [
+        {
+            "range": {
+                "start": {"line": 1, "character": 12},
+                "end": {"line": 1, "character": 12},
+            },
+            "newText": "\n",
+        }
+    ]
+
+    await client.send_notification(
+        "workspace/didChangeConfiguration",
+        {"settings": {"shucked": {"format": {"finalNewline": False}}}},
+    )
+    edits_disabled = await client.formatting(uri, tab_size=2, insert_spaces=True)
+    assert edits_disabled == []
 
 
 @pytest.mark.asyncio

@@ -98,6 +98,8 @@ struct RawFormatOptions {
     #[serde(default)]
     #[allow(dead_code)]
     enable: Option<bool>,
+    #[serde(default)]
+    final_newline: Option<bool>,
     #[serde(flatten)]
     config: FormatConfig,
 }
@@ -145,7 +147,10 @@ impl<'de> Deserialize<'de> for ClientOptions {
                 None
             }
         });
-        let format = raw.format.and_then(|f| {
+        let format = raw.format.and_then(|mut f| {
+            if f.final_newline.is_some() {
+                f.config.final_newline = f.final_newline;
+            }
             if f.config != FormatConfig::default() {
                 Some(f.config)
             } else {
@@ -924,5 +929,54 @@ mod tests {
             }
         }));
         assert!(enabled_for_workspace.workspace_diagnostics_enabled());
+    }
+
+    #[test]
+    fn format_final_newline_deserializes_from_camel_and_kebab_case() {
+        let camel = AllOptions::from_value(serde_json::json!({
+            "settings": {
+                "shucked": {
+                    "format": {
+                        "enable": true,
+                        "finalNewline": true
+                    }
+                }
+            }
+        }));
+        assert_eq!(
+            camel
+                .global
+                .client
+                .format
+                .as_ref()
+                .and_then(|format| format.final_newline),
+            Some(true)
+        );
+
+        let kebab = AllOptions::from_value(serde_json::json!({
+            "shucked": {
+                "format": {
+                    "final-newline": false
+                }
+            }
+        }));
+        assert_eq!(
+            kebab
+                .global
+                .client
+                .format
+                .as_ref()
+                .and_then(|format| format.final_newline),
+            Some(false)
+        );
+
+        let unset = AllOptions::from_value(serde_json::json!({
+            "shucked": {
+                "format": {
+                    "enable": true
+                }
+            }
+        }));
+        assert_eq!(unset.global.client.format, None);
     }
 }

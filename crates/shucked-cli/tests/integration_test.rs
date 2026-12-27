@@ -1658,7 +1658,7 @@ fn check_default_cache_uses_os_cache_dir_and_not_local_tree() {
 fn format_good_file_succeeds_and_preserves_contents() {
     let tempdir = tempdir().unwrap();
     let script = tempdir.path().join("ok.sh");
-    let source = "#!/bin/bash\necho ok\n";
+    let source = "#!/bin/bash\necho ok";
     fs::write(&script, source).unwrap();
 
     let mut cmd = shucked(tempdir.path());
@@ -1671,7 +1671,7 @@ fn format_good_file_succeeds_and_preserves_contents() {
 #[test]
 fn format_check_and_diff_are_clean_for_valid_input() {
     let tempdir = tempdir().unwrap();
-    fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
+    fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok").unwrap();
 
     let mut check = shucked(tempdir.path());
     check.args(["format", "--check"]);
@@ -1712,7 +1712,7 @@ fn format_broken_file_reports_parse_error() {
 
 #[test]
 fn format_stdin_round_trips_valid_input() {
-    let source = "#!/bin/bash\necho ok\n";
+    let source = "#!/bin/bash\necho ok";
 
     let tempdir = tempdir().unwrap();
     let mut cmd = shucked(tempdir.path());
@@ -1743,7 +1743,7 @@ fn format_stdin_uses_current_project_config() {
     let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "-"])
         .write_stdin("foo(){\necho hi\n}\n");
-    cmd.assert().success().stdout("foo()\n{\n\techo hi\n}\n");
+    cmd.assert().success().stdout("foo()\n{\n\techo hi\n}");
 }
 
 #[test]
@@ -1782,7 +1782,7 @@ fn format_stdin_filename_respects_project_config_exclude() {
     included
         .assert()
         .success()
-        .stdout("foo() {\n\techo hi\n}\n")
+        .stdout("foo() {\n\techo hi\n}")
         .stderr("");
 }
 
@@ -1804,7 +1804,7 @@ fn format_stdin_filename_accepts_common_shell_extensions() {
         let mut cmd = shucked(tempdir.path());
         cmd.args(["format", "--stdin-filename", path])
             .write_stdin("echo ok\n");
-        cmd.assert().success().stdout("echo ok\n");
+        cmd.assert().success().stdout("echo ok");
     }
 }
 
@@ -1814,7 +1814,7 @@ fn format_stdin_filename_infers_zsh_dialect() {
     let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "--stdin-filename", "script.zsh"])
         .write_stdin("print ${(m)foo}\n");
-    cmd.assert().success().stdout("print ${(m)foo}\n");
+    cmd.assert().success().stdout("print ${(m)foo}");
 }
 
 #[test]
@@ -1826,7 +1826,7 @@ fn format_stdin_filename_uses_shared_per_file_shell_config() {
     )
     .unwrap();
 
-    let source = "(($+commands[vivid]))\n";
+    let source = "(($+commands[vivid]))";
     let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "--stdin-filename", "dot_zshenv", "-"])
         .write_stdin(source);
@@ -1839,7 +1839,7 @@ fn format_stdin_uses_cli_zsh_dialect_override() {
     let mut cmd = shucked(tempdir.path());
     cmd.args(["format", "--dialect", "zsh", "-"])
         .write_stdin("print ${(m)foo}\n");
-    cmd.assert().success().stdout("print ${(m)foo}\n");
+    cmd.assert().success().stdout("print ${(m)foo}");
 }
 
 #[test]
@@ -2170,7 +2170,7 @@ fn format_exclude_skips_walked_files_but_not_explicit_files_without_force_exclud
     fs::write(tempdir.path().join("ok.sh"), "#!/bin/bash\necho ok\n").unwrap();
     let ignored = tempdir.path().join("ignored.sh");
     let unformatted = "#!/bin/bash\n echo ignored\n";
-    let formatted = "#!/bin/bash\necho ignored\n";
+    let formatted = "#!/bin/bash\necho ignored";
     fs::write(&ignored, unformatted).unwrap();
 
     let mut walked = shucked(tempdir.path());
@@ -2212,7 +2212,7 @@ fn format_config_exclude_skips_walked_and_explicit_files_per_project() {
     let regular = nested.join("regular.zsh");
     let generated = nested.join(".p10k.zsh");
     let unformatted_regular = "if true; then\nprint ok\nfi\n";
-    let formatted_regular = "if true; then\n\tprint ok\nfi\n";
+    let formatted_regular = "if true; then\n\tprint ok\nfi";
     let unformatted_generated = "if true\n";
     fs::write(&regular, unformatted_regular).unwrap();
     fs::write(&generated, unformatted_generated).unwrap();
@@ -2242,7 +2242,7 @@ fn format_gitignore_and_force_exclude_flags_control_explicit_files() {
     fs::write(tempdir.path().join(".gitignore"), "ignored.sh\n").unwrap();
     let ignored = tempdir.path().join("ignored.sh");
     let unformatted = "#!/bin/bash\n echo ignored\n";
-    let formatted = "#!/bin/bash\necho ignored\n";
+    let formatted = "#!/bin/bash\necho ignored";
     fs::write(&ignored, unformatted).unwrap();
 
     let mut default_walk = shucked(tempdir.path());
@@ -2287,7 +2287,7 @@ fn format_honors_project_config_and_cli_overrides_it() {
 
     assert_eq!(
         fs::read_to_string(script).unwrap(),
-        "foo()\n{\n\techo hi\n}\n"
+        "foo()\n{\n\techo hi\n}"
     );
 }
 
@@ -2300,7 +2300,7 @@ fn format_uses_shared_per_file_shell_for_extensionless_zsh_file() {
     )
     .unwrap();
     let script = tempdir.path().join("dot_zshenv");
-    let source = "(($+commands[vivid]))\n";
+    let source = "(($+commands[vivid]))";
     fs::write(&script, source).unwrap();
 
     let mut cmd = shucked(tempdir.path());
@@ -2341,7 +2341,7 @@ fn format_honors_explicit_global_config_file() {
 
     assert_eq!(
         fs::read_to_string(script).unwrap(),
-        "foo()\n{\n\techo hi\n}\n"
+        "foo()\n{\n\techo hi\n}"
     );
 }
 
@@ -2363,7 +2363,7 @@ fn format_inline_global_config_override_beats_global_config_file() {
 
     assert_eq!(
         fs::read_to_string(script).unwrap(),
-        "foo()\n{\n\techo hi\n}\n"
+        "foo()\n{\n\techo hi\n}"
     );
 }
 
@@ -2382,10 +2382,7 @@ fn format_isolated_ignores_discovered_project_config() {
     cmd.arg("--isolated").arg("format");
     cmd.assert().success().stdout("");
 
-    assert_eq!(
-        fs::read_to_string(script).unwrap(),
-        "foo() {\n\techo hi\n}\n"
-    );
+    assert_eq!(fs::read_to_string(script).unwrap(), "foo() {\n\techo hi\n}");
 }
 
 #[test]
@@ -2412,8 +2409,71 @@ fn format_prefers_nested_project_config_for_explicit_files() {
 
     assert_eq!(
         fs::read_to_string(script).unwrap(),
-        "foo()\n{\n\techo hi\n}\n"
+        "foo()\n{\n\techo hi\n}"
     );
+}
+
+#[test]
+fn format_final_newline_defaults_false_and_honors_config_and_cli_flags() {
+    let tempdir = tempdir().unwrap();
+    let script = tempdir.path().join("script.sh");
+    fs::write(&script, "#!/bin/bash\necho ok\n").unwrap();
+
+    // Default strips trailing newline.
+    shucked(tempdir.path())
+        .arg("format")
+        .assert()
+        .success()
+        .stdout("");
+    assert_eq!(fs::read_to_string(&script).unwrap(), "#!/bin/bash\necho ok");
+
+    // --final-newline adds one and invalidates the format cache.
+    shucked(tempdir.path())
+        .args(["format", "--check", "--final-newline"])
+        .assert()
+        .code(1)
+        .stdout("");
+    shucked(tempdir.path())
+        .args(["format", "--final-newline"])
+        .assert()
+        .success()
+        .stdout("");
+    assert_eq!(
+        fs::read_to_string(&script).unwrap(),
+        "#!/bin/bash\necho ok\n"
+    );
+
+    // Project config final-newline = true keeps it, and --no-final-newline overrides it.
+    fs::write(
+        tempdir.path().join("shucked.toml"),
+        "[format]\nfinal-newline = true\n",
+    )
+    .unwrap();
+    shucked(tempdir.path())
+        .args(["format", "--check"])
+        .assert()
+        .success()
+        .stdout("");
+    shucked(tempdir.path())
+        .args(["format", "--no-final-newline"])
+        .assert()
+        .success()
+        .stdout("");
+    assert_eq!(fs::read_to_string(&script).unwrap(), "#!/bin/bash\necho ok");
+
+    // Inline --config override works on stdin too.
+    shucked(tempdir.path())
+        .args(["--config", "format.final-newline = true", "format", "-"])
+        .write_stdin("echo hi")
+        .assert()
+        .success()
+        .stdout("echo hi\n");
+    shucked(tempdir.path())
+        .args(["--config", "format.final-newline = false", "format", "-"])
+        .write_stdin("echo hi\n\n")
+        .assert()
+        .success()
+        .stdout("echo hi");
 }
 
 #[test]

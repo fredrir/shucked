@@ -884,6 +884,15 @@ pub struct FormatCommand {
     pub(crate) never_split: bool,
     #[arg(long = "no-never-split", overrides_with = "never_split", hide = true)]
     pub(crate) no_never_split: bool,
+    /// Ensure formatted files end with a trailing newline.
+    #[arg(long, overrides_with = "no_final_newline")]
+    pub(crate) final_newline: bool,
+    #[arg(
+        long = "no-final-newline",
+        overrides_with = "final_newline",
+        hide = true
+    )]
+    pub(crate) no_final_newline: bool,
     /// Apply safe simplifications before formatting.
     #[arg(long)]
     pub simplify: bool,
@@ -904,6 +913,7 @@ impl FormatCommand {
             keep_padding: self.keep_padding(),
             function_next_line: self.function_next_line(),
             never_split: self.never_split(),
+            final_newline: self.final_newline(),
             simplify: self.simplify.then_some(true),
             minify: self.minify.then_some(true),
         }
@@ -937,6 +947,11 @@ impl FormatCommand {
     /// Resolve the effective `never-split` formatter option.
     pub fn never_split(&self) -> Option<bool> {
         tri_state_bool(self.never_split, self.no_never_split)
+    }
+
+    /// Resolve the effective `final-newline` formatter option.
+    pub fn final_newline(&self) -> Option<bool> {
+        tri_state_bool(self.final_newline, self.no_final_newline)
     }
 
     /// Whether standard ignore files such as `.gitignore` should be respected.

@@ -381,6 +381,8 @@ mod tests {
             no_function_next_line: false,
             never_split: false,
             no_never_split: false,
+            final_newline: false,
+            no_final_newline: false,
             simplify: false,
             minify: false,
         }
@@ -465,10 +467,7 @@ mod tests {
         assert_eq!(second.cache_misses, 1);
         assert!(second.errors.is_empty());
         assert_eq!(second.changed_files, vec![PathBuf::from("script.sh")]);
-        assert_eq!(
-            fs::read_to_string(&script).unwrap(),
-            "#!/bin/bash\necho ok\n"
-        );
+        assert_eq!(fs::read_to_string(&script).unwrap(), "#!/bin/bash\necho ok");
     }
 
     #[test]
@@ -517,7 +516,7 @@ mod tests {
     #[test]
     fn check_mode_reuses_cache_for_already_formatted_files() {
         let tempdir = tempdir().unwrap();
-        fs::write(tempdir.path().join("script.sh"), "#!/bin/bash\necho ok\n").unwrap();
+        fs::write(tempdir.path().join("script.sh"), "#!/bin/bash\necho ok").unwrap();
 
         let mut args = format_args(false);
         args.check = true;
@@ -549,7 +548,7 @@ mod tests {
     fn skips_embedded_workflow_yaml_during_format() {
         let tempdir = tempdir().unwrap();
         fs::create_dir_all(tempdir.path().join(".github/workflows")).unwrap();
-        fs::write(tempdir.path().join("script.sh"), "#!/bin/bash\necho ok\n").unwrap();
+        fs::write(tempdir.path().join("script.sh"), "#!/bin/bash\necho ok").unwrap();
         fs::write(
             tempdir.path().join(".github/workflows/ci.yml"),
             r#"on: push

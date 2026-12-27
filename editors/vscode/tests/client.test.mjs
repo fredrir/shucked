@@ -28,8 +28,55 @@ test("initialization options forward every setting group the server reads", () =
   const options = client().getInitializationOptions(configuration({ values }));
   assert.deepEqual(Object.keys(options).sort(), ["codeAction", "environment", "fixAll", "format", "inlayHints", "lint", "nativeExecutionAllowed", "server", "tracing", "unsafeFixes"]);
   for (const [key, value] of Object.entries(values)) {
-    assert.deepEqual(options[key], value, key);
+    const actual = options[key] && typeof options[key] === "object" ? { ...options[key] } : options[key];
+    assert.deepEqual(actual, value, key);
   }
+});
+
+test("format options only forward finalNewline when explicitly configured", () => {
+  const { getFormatOptions, getInitializationOptions } = client();
+  const format = config => {
+    const result = getFormatOptions(configuration(config));
+    return result === undefined ? undefined : { ...result };
+  };
+
+  assert.equal(format({}), undefined, "unset format settings stay undefined");
+  assert.deepEqual(
+    format({
+      values: { format: { enable: true, finalNewline: false } },
+      defaults: { "format.finalNewline": false },
+    }),
+    { enable: true },
+    "untouched default finalNewline is omitted so .shucked.toml can win",
+  );
+  assert.deepEqual(
+    format({
+      values: { format: { enable: true, finalNewline: true }, "format.finalNewline": true },
+      defaults: { "format.finalNewline": false },
+    }),
+    { enable: true, finalNewline: true },
+    "explicit workspace finalNewline is forwarded",
+  );
+  assert.deepEqual(
+    format({
+      values: { format: { enable: true, finalNewline: false }, "format.finalNewline": false },
+      defaults: { "format.finalNewline": false },
+    }),
+    { enable: true, finalNewline: false },
+    "explicit false finalNewline overrides project config",
+  );
+  assert.deepEqual(
+    format({
+      global: { "format.finalNewline": true },
+      defaults: { "format.finalNewline": false },
+    }),
+    { finalNewline: true },
+    "explicit user-level finalNewline is forwarded",
+  );
+  assert.deepEqual(
+    { ...getInitializationOptions(configuration({ global: { "format.finalNewline": true } })).format },
+    { finalNewline: true },
+  );
 });
 
 test("server log settings reach the server as tracing options", () => {

@@ -81,6 +81,7 @@ export interface FormatOptions {
   keepPadding?: boolean;
   functionNextLine?: boolean;
   neverSplit?: boolean;
+  finalNewline?: boolean;
   simplify?: boolean;
   minify?: boolean;
 }
@@ -181,6 +182,7 @@ struct FormatOptions {
     keep_padding: Option<bool>,
     function_next_line: Option<bool>,
     never_split: Option<bool>,
+    final_newline: Option<bool>,
     simplify: Option<bool>,
     minify: Option<bool>,
 }
@@ -359,6 +361,9 @@ fn format_source(source: &str, options: &FormatOptions) -> Result<String, String
     if let Some(value) = options.never_split {
         format_options = format_options.with_never_split(value);
     }
+    if let Some(value) = options.final_newline {
+        format_options = format_options.with_final_newline(value);
+    }
     if let Some(value) = options.simplify {
         format_options = format_options.with_simplify(value);
     }
@@ -457,6 +462,37 @@ mod tests {
         )
         .expect("format request should succeed");
 
-        assert_eq!(formatted, "hello() {\n  echo hi\n}\n");
+        assert_eq!(formatted, "hello() {\n  echo hi\n}");
+    }
+
+    #[test]
+    fn formatter_honors_final_newline_option() {
+        let with_newline = format_source(
+            "hello(){\necho hi\n}",
+            &FormatOptions {
+                shell: Some(ShellName::Bash),
+                indent_style: Some(IndentStyleName::Space),
+                indent_width: Some(2),
+                final_newline: Some(true),
+                ..FormatOptions::default()
+            },
+        )
+        .expect("format request should succeed");
+
+        assert_eq!(with_newline, "hello() {\n  echo hi\n}\n");
+
+        let without_newline = format_source(
+            "hello(){\necho hi\n}\n\n",
+            &FormatOptions {
+                shell: Some(ShellName::Bash),
+                indent_style: Some(IndentStyleName::Space),
+                indent_width: Some(2),
+                final_newline: Some(false),
+                ..FormatOptions::default()
+            },
+        )
+        .expect("format request should succeed");
+
+        assert_eq!(without_newline, "hello() {\n  echo hi\n}");
     }
 }

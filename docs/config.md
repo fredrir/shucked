@@ -20,5 +20,6 @@ embedded = true
 indent-style = "space"
 indent-width = 2
 binary-next-line = true
+final-newline = false
 exclude = ["generated/**"]
 ```

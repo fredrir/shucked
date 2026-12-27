@@ -359,7 +359,7 @@ mod tests {
             .expect("script path should convert to a URL");
         session.open_text_document(
             uri.clone(),
-            TextDocument::new("if true; then\necho ok\nfi\n".to_owned(), 1)
+            TextDocument::new("if true; then\necho ok\nfi".to_owned(), 1)
                 .with_language_id("shellscript"),
         );
         let snapshot = session
@@ -392,7 +392,7 @@ mod tests {
             "[per-file-shell]\n'dot_z*' = 'zsh'\n",
         )
         .expect("config should be written");
-        let source = "(($+commands[vivid]))\n";
+        let source = "(($+commands[vivid]))";
         let file_path = tempdir.path().join("dot_zshenv");
         std::fs::write(&file_path, source).expect("source should be written");
 
@@ -434,6 +434,175 @@ mod tests {
         .expect("document formatting should return an edit list");
 
         assert!(edits.is_empty());
+    }
+
+    #[test]
+    fn document_formatting_strips_final_newline_by_default_and_honors_config() {
+        let tempdir = tempfile::tempdir().expect("workspace should be created");
+        std::fs::write(tempdir.path().join("shucked.toml"), "").expect("config should be written");
+        let file_path = tempdir.path().join("script.sh");
+        let source = "echo ok\n";
+        std::fs::write(&file_path, source).expect("source should be written");
+
+        let (main_loop_sender, _main_loop_receiver) = channel::unbounded();
+        let (client_sender, _client_receiver) = channel::unbounded();
+        let client = Client::new(main_loop_sender, client_sender);
+        let workspace_uri =
+            Url::from_file_path(tempdir.path()).expect("workspace path should convert to a URL");
+        let workspaces = Workspaces::new(vec![Workspace::default(workspace_uri.clone())]);
+        let global = GlobalOptions::default().into_settings(client.clone());
+        let mut session = Session::new(
+            &ClientCapabilities::default(),
+            PositionEncoding::UTF16,
+            global,
+            &workspaces,
+            &client,
+        )
+        .expect("test session should initialize");
+
+        let uri = Url::from_file_path(&file_path).expect("script path should convert to a URL");
+        session.open_text_document(
+            uri.clone(),
+            TextDocument::new(source.to_owned(), 1).with_language_id("shellscript"),
+        );
+
+        let edits = format_document(
+            session
+                .take_snapshot(uri.clone())
+                .expect("test document should produce a snapshot"),
+            &client,
+            types::DocumentFormattingParams {
+                text_document: types::TextDocumentIdentifier { uri: uri.clone() },
+                options: types::FormattingOptions::default(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            },
+        )
+        .expect("document formatting should succeed")
+        .expect("document formatting should return edits");
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].range.start, types::Position::new(0, 7));
+        assert_eq!(edits[0].range.end, types::Position::new(1, 0));
+        assert_eq!(edits[0].new_text, "");
+
+        std::fs::write(
+            tempdir.path().join("shucked.toml"),
+            "[format]\nfinal-newline = true\n",
+        )
+        .expect("config should be updated");
+        let workspaces = Workspaces::new(vec![Workspace::default(workspace_uri)]);
+        let global = GlobalOptions::default().into_settings(client.clone());
+        let mut enabled_session = Session::new(
+            &ClientCapabilities::default(),
+            PositionEncoding::UTF16,
+            global,
+            &workspaces,
+            &client,
+        )
+        .expect("test session should initialize");
+        enabled_session.open_text_document(
+            uri.clone(),
+            TextDocument::new(source.to_owned(), 1).with_language_id("shellscript"),
+        );
+        let enabled_edits = format_document(
+            enabled_session
+                .take_snapshot(uri.clone())
+                .expect("test document should produce a snapshot"),
+            &client,
+            types::DocumentFormattingParams {
+                text_document: types::TextDocumentIdentifier { uri },
+                options: types::FormattingOptions::default(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            },
+        )
+        .expect("document formatting should succeed")
+        .expect("document formatting should return edits");
+        assert!(enabled_edits.is_empty());
+    }
+
+    #[test]
+    fn document_formatting_client_final_newline_overrides_default_without_clobbering_config() {
+        let tempdir = tempfile::tempdir().expect("workspace should be created");
+        std::fs::write(
+            tempdir.path().join("shucked.toml"),
+            "[format]\nfinal-newline = true\n",
+        )
+        .expect("config should be written");
+        let file_path = tempdir.path().join("script.sh");
+        let source = "echo ok\n";
+        std::fs::write(&file_path, source).expect("source should be written");
+        let uri = Url::from_file_path(&file_path).expect("script path should convert to a URL");
+        let workspace_uri =
+            Url::from_file_path(tempdir.path()).expect("workspace path should convert to a URL");
+
+        // Untouched VS Code format section (`enable: true`, no `finalNewline`) preserves `.shucked.toml`.
+        let (main_loop_sender, _main_loop_receiver) = channel::unbounded();
+        let (client_sender, _client_receiver) = channel::unbounded();
+        let client = Client::new(main_loop_sender, client_sender);
+        let global: GlobalOptions = serde_json::from_value(serde_json::json!({
+            "format": { "enable": true }
+        }))
+        .expect("options should deserialize");
+        let workspaces = Workspaces::new(vec![Workspace::default(workspace_uri.clone())]);
+        let mut session = Session::new(
+            &ClientCapabilities::default(),
+            PositionEncoding::UTF16,
+            global.into_settings(client.clone()),
+            &workspaces,
+            &client,
+        )
+        .expect("test session should initialize");
+        session.open_text_document(
+            uri.clone(),
+            TextDocument::new(source.to_owned(), 1).with_language_id("shellscript"),
+        );
+        let edits = format_document(
+            session
+                .take_snapshot(uri.clone())
+                .expect("test document should produce a snapshot"),
+            &client,
+            types::DocumentFormattingParams {
+                text_document: types::TextDocumentIdentifier { uri: uri.clone() },
+                options: types::FormattingOptions::default(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            },
+        )
+        .expect("document formatting should succeed")
+        .expect("document formatting should return edits");
+        assert!(edits.is_empty());
+
+        // Explicit client `finalNewline: false` overrides `.shucked.toml`.
+        let global_false: GlobalOptions = serde_json::from_value(serde_json::json!({
+            "format": { "enable": true, "finalNewline": false }
+        }))
+        .expect("options should deserialize");
+        let workspaces = Workspaces::new(vec![Workspace::default(workspace_uri)]);
+        let mut override_session = Session::new(
+            &ClientCapabilities::default(),
+            PositionEncoding::UTF16,
+            global_false.into_settings(client.clone()),
+            &workspaces,
+            &client,
+        )
+        .expect("test session should initialize");
+        override_session.open_text_document(
+            uri.clone(),
+            TextDocument::new(source.to_owned(), 1).with_language_id("shellscript"),
+        );
+        let override_edits = format_document(
+            override_session
+                .take_snapshot(uri.clone())
+                .expect("test document should produce a snapshot"),
+            &client,
+            types::DocumentFormattingParams {
+                text_document: types::TextDocumentIdentifier { uri },
+                options: types::FormattingOptions::default(),
+                work_done_progress_params: types::WorkDoneProgressParams::default(),
+            },
+        )
+        .expect("document formatting should succeed")
+        .expect("document formatting should return edits");
+        assert_eq!(override_edits.len(), 1);
+        assert_eq!(override_edits[0].new_text, "");
     }
 
     #[test]

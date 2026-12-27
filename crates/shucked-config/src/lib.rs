@@ -39,6 +39,7 @@ const CONFIG_OVERRIDE_FORMAT_KEYS: &[&str] = &[
     "keep-padding",
     "function-next-line",
     "never-split",
+    "final-newline",
 ];
 const CONFIG_OVERRIDE_LINT_KEYS: &[&str] = &[
     "select",
@@ -183,6 +184,8 @@ pub struct FormatConfig {
     pub function_next_line: Option<bool>,
     /// Whether the formatter should avoid splitting lines.
     pub never_split: Option<bool>,
+    /// Whether formatted files should end with a trailing newline.
+    pub final_newline: Option<bool>,
 }
 
 /// Compiled formatter exclusions resolved relative to one project root.
@@ -876,6 +879,8 @@ pub struct FormatSettingsPatch {
     pub function_next_line: Option<bool>,
     /// Optional never-split override.
     pub never_split: Option<bool>,
+    /// Optional final-newline override.
+    pub final_newline: Option<bool>,
     /// Optional simplification override.
     pub simplify: Option<bool>,
     /// Optional minification override.
@@ -945,6 +950,13 @@ const CONFIGURATION_METADATA: [ConfigSectionMetadata; 4] = [
                 default: "[]",
                 value_type: "list[str]",
                 example: r#"exclude = ["generated/**"]"#,
+            },
+            ConfigFieldMetadata {
+                key: "final-newline",
+                docs: "Ensure formatted files end with a trailing newline. When disabled, trailing newlines are removed.",
+                default: "false",
+                value_type: "bool",
+                example: "final-newline = true",
             },
             ConfigFieldMetadata {
                 key: "function-next-line",
@@ -1730,6 +1742,7 @@ impl FormatConfig {
             keep_padding: self.keep_padding,
             function_next_line: self.function_next_line,
             never_split: self.never_split,
+            final_newline: self.final_newline,
             simplify: None,
             minify: None,
         })
@@ -1791,6 +1804,9 @@ impl FormatConfig {
         }
         if overrides.never_split.is_some() {
             self.never_split = overrides.never_split;
+        }
+        if overrides.final_newline.is_some() {
+            self.final_newline = overrides.final_newline;
         }
     }
 }
@@ -3665,5 +3681,48 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(found, Some(present.path().join("shucked.toml")));
+    }
+
+    #[test]
+    fn format_final_newline_parses_from_toml_and_inline_override() {
+        let project = tempdir().unwrap();
+        fs::write(
+            project.path().join(".shucked.toml"),
+            "[format]\nfinal-newline = true\n",
+        )
+        .unwrap();
+
+        let loaded = load_project_config_with_global(
+            project.path(),
+            &ConfigArguments::default(),
+            global_lookup_fails,
+        )
+        .unwrap();
+        assert_eq!(loaded.format.final_newline, Some(true));
+        assert_eq!(loaded.format.to_patch().unwrap().final_newline, Some(true));
+
+        let overridden = ConfigArguments::from_cli(
+            vec![SingleConfigArgument::SettingsOverride(Box::new(
+                parse_config_override("format.final-newline = false").unwrap(),
+            ))],
+            false,
+        )
+        .unwrap();
+        let loaded =
+            load_project_config_with_global(project.path(), &overridden, global_lookup_fails)
+                .unwrap();
+        assert_eq!(loaded.format.final_newline, Some(false));
+        assert_eq!(loaded.format.to_patch().unwrap().final_newline, Some(false));
+
+        let format_section = configuration_metadata()
+            .iter()
+            .find(|section| section.key == "format")
+            .unwrap();
+        let field = format_section
+            .fields
+            .iter()
+            .find(|field| field.key == "final-newline")
+            .unwrap();
+        assert_eq!(field.default, "false");
     }
 }

@@ -52,7 +52,9 @@ fn formatter_benchmark_corpus_matches_shfmt_baseline() {
         "benchmark-backed oracle expects the benchmark corpus to stay at six scripts"
     );
 
-    let options = ShellFormatOptions::default().with_dialect(ShellDialect::Bash);
+    let options = ShellFormatOptions::default()
+        .with_dialect(ShellDialect::Bash)
+        .with_final_newline(true);
     let mut unexpected_mismatches = Vec::new();
     let mut fixed_known_divergences = Vec::new();
     for file in TEST_FILES.iter() {

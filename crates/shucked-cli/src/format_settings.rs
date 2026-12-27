@@ -38,6 +38,7 @@ impl CacheKey for ResolvedFormatSettings {
         state.write_bool(self.options.keep_padding());
         state.write_bool(self.options.function_next_line());
         state.write_bool(self.options.never_split());
+        state.write_bool(self.options.final_newline());
         state.write_bool(self.options.simplify());
         state.write_bool(self.options.minify());
         self.exclusions.patterns().cache_key(state);
@@ -104,6 +105,9 @@ impl ResolvedFormatSettings {
         }
         if let Some(never_split) = patch.never_split {
             options = options.with_never_split(never_split);
+        }
+        if let Some(final_newline) = patch.final_newline {
+            options = options.with_final_newline(final_newline);
         }
         if let Some(simplify) = patch.simplify {
             options = options.with_simplify(simplify);
@@ -261,6 +265,8 @@ mod tests {
             no_function_next_line: false,
             never_split: false,
             no_never_split: false,
+            final_newline: false,
+            no_final_newline: false,
             simplify: false,
             minify: false,
         }
@@ -286,6 +292,7 @@ mod tests {
             keep_padding: Some(true),
             function_next_line: Some(true),
             never_split: Some(true),
+            final_newline: Some(true),
             ..FormatConfig::default()
         };
 
@@ -304,6 +311,7 @@ mod tests {
         assert!(options.keep_padding());
         assert!(options.function_next_line());
         assert!(options.never_split());
+        assert!(options.final_newline());
     }
 
     #[test]
@@ -472,20 +480,25 @@ mod tests {
         let defaults = format_args().format_settings_patch();
         assert_eq!(defaults.function_next_line, None);
         assert_eq!(defaults.binary_next_line, None);
+        assert_eq!(defaults.final_newline, None);
 
         let mut positive = format_args();
         positive.function_next_line = true;
         positive.binary_next_line = true;
+        positive.final_newline = true;
         let positive = positive.format_settings_patch();
         assert_eq!(positive.function_next_line, Some(true));
         assert_eq!(positive.binary_next_line, Some(true));
+        assert_eq!(positive.final_newline, Some(true));
 
         let mut negative = format_args();
         negative.no_function_next_line = true;
         negative.no_binary_next_line = true;
+        negative.no_final_newline = true;
         let negative = negative.format_settings_patch();
         assert_eq!(negative.function_next_line, Some(false));
         assert_eq!(negative.binary_next_line, Some(false));
+        assert_eq!(negative.final_newline, Some(false));
     }
 
     #[test]

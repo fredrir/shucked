@@ -54,9 +54,18 @@ def test_format_document_indents_blocks(editor: EditorSession) -> None:
 
 
 def test_formatting_a_clean_document_changes_nothing(editor: EditorSession) -> None:
-    uri = editor.open("clean.sh", '#!/bin/bash\necho "clean"\n')
+    uri = editor.open("clean.sh", '#!/bin/bash\necho "clean"')
     editor.wait_for_completion(uri, 1, 0, lambda _: True)
     assert editor.bridge.format_edits(uri) == []
+
+
+def test_formatting_final_newline_follows_its_setting(editor: EditorSession) -> None:
+    uri = editor.open("final-newline.sh", '#!/bin/bash\necho "clean"\n')
+    wait_until("strip trailing newline by default", lambda: editor.bridge.format_edits(uri))
+    editor.bridge.update_setting("shucked", "format.finalNewline", True)
+    wait_until("keep trailing newline when enabled", lambda: editor.bridge.format_edits(uri) == [])
+    editor.bridge.update_setting("shucked", "format.finalNewline", False)
+    wait_until("strip trailing newline when disabled", lambda: editor.bridge.format_edits(uri))
 
 
 @pytest.mark.xfail(strict=True, reason="the server parses format.enable but never reads it (RawFormatOptions.enable)")

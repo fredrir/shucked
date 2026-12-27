@@ -837,17 +837,14 @@ mod tests {
 
     #[test]
     fn paren_cleanup_simplifies_index_fragments() {
-        assert_eq!(
-            format_with_simplify("echo ${foo[(1)]}\n"),
-            "echo ${foo[1]}\n"
-        );
+        assert_eq!(format_with_simplify("echo ${foo[(1)]}\n"), "echo ${foo[1]}");
     }
 
     #[test]
     fn paren_cleanup_skips_dynamic_indexes() {
         assert_eq!(
             format_with_simplify("echo ${foo[$bar]}\n"),
-            "echo ${foo[$bar]}\n"
+            "echo ${foo[$bar]}"
         );
     }
 
@@ -855,7 +852,7 @@ mod tests {
     fn arithmetic_var_rewrite_unwraps_simple_parameters() {
         assert_eq!(
             format_with_simplify("echo $(( $a + ${b} ))\n"),
-            "echo $((a + b))\n"
+            "echo $((a + b))"
         );
     }
 
@@ -863,7 +860,7 @@ mod tests {
     fn arithmetic_var_rewrite_skips_special_parameters() {
         assert_eq!(
             format_with_simplify("echo $(( ${!a} + ${#b} ))\n"),
-            "echo $((${!a} + ${#b}))\n"
+            "echo $((${!a} + ${#b}))"
         );
     }
 
@@ -871,24 +868,24 @@ mod tests {
     fn conditional_rewrite_normalizes_not_and_short_equals() {
         assert_eq!(
             format_bash_with_simplify("[[ ! -n \"$foo\" ]]\n"),
-            "[[ -z $foo ]]\n"
+            "[[ -z $foo ]]"
         );
         assert_eq!(
             format_bash_with_simplify("[[ foo = bar ]]\n"),
-            "[[ foo == bar ]]\n"
+            "[[ foo == bar ]]"
         );
     }
 
     #[test]
     fn quote_tightening_rewrites_simple_literal_quotes() {
-        assert_eq!(format_with_simplify("echo \"fo\\$o\"\n"), "echo 'fo$o'\n");
+        assert_eq!(format_with_simplify("echo \"fo\\$o\"\n"), "echo 'fo$o'");
     }
 
     #[test]
     fn quote_tightening_skips_mixed_expansions() {
         assert_eq!(
             format_with_simplify("echo \"$foo bar\"\n"),
-            "echo \"$foo bar\"\n"
+            "echo \"$foo bar\""
         );
     }
 
@@ -896,7 +893,7 @@ mod tests {
     fn quote_tightening_rewrites_command_substitutions_inside_heredoc_bodies() {
         assert_eq!(
             format_with_simplify("cat <<EOF\n$(printf \"%s\" \"fo\\$o\")\nEOF\n"),
-            "cat <<EOF\n$(printf '%s' 'fo$o')\nEOF\n"
+            "cat <<EOF\n$(printf '%s' 'fo$o')\nEOF"
         );
     }
 
@@ -904,7 +901,7 @@ mod tests {
     fn arithmetic_var_rewrite_updates_expanding_heredoc_bodies() {
         assert_eq!(
             format_with_simplify("cat <<EOF\n$(( $a + ${b} ))\nEOF\n"),
-            "cat <<EOF\n$((a + b))\nEOF\n"
+            "cat <<EOF\n$((a + b))\nEOF"
         );
     }
 

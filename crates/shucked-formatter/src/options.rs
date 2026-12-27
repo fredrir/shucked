@@ -50,6 +50,7 @@ pub struct ShellFormatOptions {
     keep_padding: bool,
     function_next_line: bool,
     never_split: bool,
+    final_newline: bool,
     simplify: bool,
     minify: bool,
 }
@@ -66,6 +67,7 @@ impl Default for ShellFormatOptions {
             keep_padding: false,
             function_next_line: false,
             never_split: false,
+            final_newline: false,
             simplify: false,
             minify: false,
         }
@@ -117,6 +119,7 @@ impl ShellFormatOptions {
         keep_padding: keep_padding -> bool;
         function_next_line: function_next_line -> bool;
         never_split: never_split -> bool;
+        final_newline: final_newline -> bool;
         simplify: simplify -> bool;
         minify: minify -> bool;
     }
@@ -130,6 +133,7 @@ impl ShellFormatOptions {
         with_keep_padding: keep_padding -> bool;
         with_function_next_line: function_next_line -> bool;
         with_never_split: never_split -> bool;
+        with_final_newline: final_newline -> bool;
         with_simplify: simplify -> bool;
         with_minify: minify -> bool;
     }
@@ -215,6 +219,7 @@ impl ResolvedShellFormatOptions {
         keep_padding: keep_padding -> bool;
         function_next_line: function_next_line -> bool;
         never_split: never_split -> bool;
+        final_newline: final_newline -> bool;
         simplify: simplify -> bool;
         minify: minify -> bool;
     }
