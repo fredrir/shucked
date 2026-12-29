@@ -24,7 +24,7 @@ mod vscode;
 #[command(
     name = "tooling",
     author = "Fredrik Carsten Hansteen <fhansteen@gmail.com>",
-    version = "0.0.8",
+    version = "0.1.4",
     about = "Blazingly fast developer tooling and automation for Shuck",
     propagate_version = true
 )]

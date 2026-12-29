@@ -8,7 +8,7 @@ members  = ["crates/*", "tooling"]
 ignored = ["shucked-benchmark", "shucked-wasm"]
 
 [workspace.package]
-version      = "0.0.8"
+version      = "0.1.4"
 edition      = "2024"
 rust-version = "1.94.1"
 license      = "MIT"
@@ -21,22 +21,22 @@ categories   = ["command-line-utilities", "development-tools"]
 [workspace.dependencies]
 # Internal crates — path plus version so publishes to crates.io resolve.
 # The release script bumps these in lockstep with workspace.package.version.
-shucked-ast       = { path = "crates/shucked-ast", version = "0.0.8" }
+shucked-ast       = { path = "crates/shucked-ast", version = "0.1.4" }
 shucked-benchmark = { path = "crates/shucked-benchmark" }
-shucked-cache     = { path = "crates/shucked-cache", version = "0.0.8" }
-shucked-command   = { path = "crates/shucked-command", version = "0.0.8" }
-shucked-config    = { path = "crates/shucked-config", version = "0.0.8" }
-shucked-discover  = { path = "crates/shucked-discover", version = "0.0.8" }
-shucked-formatter = { path = "crates/shucked-formatter", version = "0.0.8" }
-shucked-indexer   = { path = "crates/shucked-indexer", version = "0.0.8" }
-shucked-linter    = { path = "crates/shucked-linter", version = "0.0.8" }
-shucked-parser    = { path = "crates/shucked-parser", version = "0.0.8" }
-shucked-semantic  = { path = "crates/shucked-semantic", version = "0.0.8" }
-shucked-cli       = { path = "crates/shucked-cli", version = "0.0.8" }
-shucked-extract   = { path = "crates/shucked-extract", version = "0.0.8" }
-shucked-lsp       = { path = "crates/shucked-lsp", version = "0.0.8" }
-shucked-server    = { path = "crates/shucked-server", version = "0.0.8" }
-shucked-wasm      = { path = "crates/shucked-wasm", version = "0.0.8" }
+shucked-cache     = { path = "crates/shucked-cache", version = "0.1.4" }
+shucked-command   = { path = "crates/shucked-command", version = "0.1.4" }
+shucked-config    = { path = "crates/shucked-config", version = "0.1.4" }
+shucked-discover  = { path = "crates/shucked-discover", version = "0.1.4" }
+shucked-formatter = { path = "crates/shucked-formatter", version = "0.1.4" }
+shucked-indexer   = { path = "crates/shucked-indexer", version = "0.1.4" }
+shucked-linter    = { path = "crates/shucked-linter", version = "0.1.4" }
+shucked-parser    = { path = "crates/shucked-parser", version = "0.1.4" }
+shucked-semantic  = { path = "crates/shucked-semantic", version = "0.1.4" }
+shucked-cli       = { path = "crates/shucked-cli", version = "0.1.4" }
+shucked-extract   = { path = "crates/shucked-extract", version = "0.1.4" }
+shucked-lsp       = { path = "crates/shucked-lsp", version = "0.1.4" }
+shucked-server    = { path = "crates/shucked-server", version = "0.1.4" }
+shucked-wasm      = { path = "crates/shucked-wasm", version = "0.1.4" }
 
 # Error handling
 thiserror          = "2"
@@ -118,12 +118,12 @@ tap = "fredrir/homebrew-tap"
 publish-jobs = ["homebrew"]
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = [
- "aarch64-apple-darwin",
- "aarch64-unknown-linux-gnu",
- "aarch64-unknown-linux-musl",
- "x86_64-unknown-linux-gnu",
- "x86_64-unknown-linux-musl",
- "x86_64-pc-windows-msvc",
+  "aarch64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "aarch64-unknown-linux-musl",
+  "x86_64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
 ]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
